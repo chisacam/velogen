@@ -18,6 +18,8 @@ interface SessionSummary {
   format: string | null;
   provider: AgentProvider;
   updatedAt: string;
+  postCount?: number;
+  lastGeneratedAt?: string | null;
 }
 
 interface SessionSource {
@@ -45,6 +47,7 @@ interface GeneratedPost {
   updatedAt: string;
   generationMeta?: GenerationMeta;
   reviewResult?: BlogReviewResult;
+  promptPreview?: string;
 }
 
 interface PostRevision {
@@ -73,6 +76,10 @@ interface ToastMessage {
   id: string;
   message: string;
   kind: ToastKind;
+  action?: {
+    label: string;
+    onClick: () => void;
+  };
 }
 
 interface AgentConversationTurn {

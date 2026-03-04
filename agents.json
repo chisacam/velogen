@@ -1,0 +1,80 @@
+{
+  "router": {
+    "enabled": true,
+    "executorAgentId": "gemini-cli",
+    "strictSecurity": true,
+    "inlinePolicy": "always",
+    "maxPromptChars": 32000
+  },
+  "agents": [
+    {
+      "id": "claude-cli",
+      "name": "Claude (CLI)",
+      "provider": "claude",
+      "mode": "cli",
+      "command": "claude",
+      "args": [
+        "--print",
+        "--skip-git-repo-check"
+      ]
+    },
+    {
+      "id": "claude-api",
+      "name": "Claude (API)",
+      "provider": "claude",
+      "mode": "api",
+      "model": "claude-4-6-sonnet-latest"
+    },
+    {
+      "id": "codex-cli",
+      "name": "Codex (CLI)",
+      "provider": "codex",
+      "mode": "cli",
+      "command": "codex",
+      "args": [
+        "exec",
+        "--full-auto",
+        "--skip-git-repo-check"
+      ]
+    },
+    {
+      "id": "codex-api",
+      "name": "Codex (API)",
+      "provider": "codex",
+      "mode": "api",
+      "model": "o5-mini"
+    },
+    {
+      "id": "gemini-cli",
+      "name": "Gemini (CLI)",
+      "provider": "gemini",
+      "mode": "cli",
+      "command": "gemini",
+      "model": "gemini-3.1-pro-preview",
+      "args": []
+    },
+    {
+      "id": "gemini-api",
+      "name": "Gemini (API)",
+      "provider": "gemini",
+      "mode": "api",
+      "model": "gemini-2.5-flash"
+    },
+    {
+      "id": "opencode-cli",
+      "name": "Opencode (CLI)",
+      "provider": "opencode",
+      "mode": "cli",
+      "command": "opencode",
+      "args": [
+        "run"
+      ]
+    },
+    {
+      "id": "mock",
+      "name": "Mock (로컬 테스트)",
+      "provider": "mock",
+      "mode": "cli"
+    }
+  ]
+}

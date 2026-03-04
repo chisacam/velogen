@@ -89,6 +89,9 @@
     animation: slideUpToast 0.3s cubic-bezier(0.16, 1, 0.3, 1);
     backdrop-filter: blur(8px);
     -webkit-backdrop-filter: blur(8px);
+    display: inline-flex;
+    align-items: center;
+    gap: 8px;
 }
 
 .toastItem.info {
@@ -107,6 +110,25 @@
     border-color: #b2353540;
     background: #fdf3f3eb;
     color: #921b1b;
+}
+
+.toastAction {
+    border: 1px solid #2f505930;
+    background: #ffffff;
+    color: inherit;
+    padding: 2px 8px;
+    border-radius: 999px;
+    font-size: 0.76rem;
+    font-weight: 700;
+    line-height: 1.4;
+}
+
+.toastAction:hover:not(:disabled) {
+    border-color: var(--accent);
+    color: var(--accent);
+    background: #f3fcfb;
+    box-shadow: none;
+    transform: none;
 }
 
 /* Common Collapsible Panel Styles */
@@ -170,4 +192,148 @@
 
 .accentText {
     color: var(--accent);
+}
+
+.emptyStateCard {
+    display: grid;
+    gap: var(--space-2);
+    border: 1px dashed #2f50594a;
+    background: #f9fcfb;
+    border-radius: var(--radius-md);
+    padding: var(--space-3);
+    color: var(--muted);
+}
+
+.emptyStateCard h4,
+.emptyStateCard p,
+.emptyStateCard ol {
+    margin: 0;
+}
+
+.emptyStateCard ol {
+    padding-left: 18px;
+    display: grid;
+    gap: 4px;
+}
+
+.agentCardGroup {
+    display: grid;
+    gap: var(--space-2);
+}
+
+.agentCard {
+    display: grid;
+    grid-template-columns: auto auto 1fr;
+    align-items: center;
+    column-gap: var(--space-2);
+    row-gap: 2px;
+    border: 1px solid #2f505924;
+    border-radius: var(--radius-md);
+    background: #ffffffd0;
+    padding: 8px 10px;
+    cursor: pointer;
+}
+
+.agentCard input[type="radio"] {
+    margin: 0;
+}
+
+.agentCardIcon {
+    grid-column: 2;
+    font-size: 0.92rem;
+}
+
+.agentCardName {
+    grid-column: 3;
+    font-weight: 700;
+    color: var(--ink);
+}
+
+.agentCardDesc {
+    grid-column: 3;
+    font-size: 0.78rem;
+    color: var(--muted);
+    line-height: 1.4;
+}
+
+.agentCardSelected {
+    border-color: var(--accent);
+    background: #f0faf8;
+    box-shadow: 0 0 0 1px #2d82962b;
+}
+
+.sessionListHeader {
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    margin-bottom: 6px;
+}
+
+.sortToggleGroup {
+    display: flex;
+    gap: 4px;
+}
+
+.sortToggle {
+    padding: 2px 8px;
+    border: 1px solid #c9d8e0;
+    border-radius: 999px;
+    background: none;
+    font-size: 0.75rem;
+    cursor: pointer;
+    color: var(--muted);
+}
+
+.sortToggleActive {
+    background: var(--accent, #2d8296);
+    color: #fff;
+    border-color: var(--accent, #2d8296);
+}
+
+.sessionCardList {
+    display: grid;
+    gap: 4px;
+    max-height: 240px;
+    overflow-y: auto;
+}
+
+.sessionCard {
+    text-align: left;
+    padding: 8px 10px;
+    border: 1px solid #e1e8ec;
+    border-radius: 6px;
+    background: #f8fbfc;
+    cursor: pointer;
+    width: 100%;
+}
+
+.sessionCardActive {
+    border-color: var(--accent, #2d8296);
+    background: #eaf5f8;
+}
+
+.sessionCardTitle {
+    font-size: 0.85rem;
+    font-weight: 600;
+    color: var(--ink);
+}
+
+.sessionCardMeta {
+    display: flex;
+    gap: 6px;
+    margin-top: 3px;
+    align-items: center;
+}
+
+.sessionCardBadge {
+    font-size: 0.73rem;
+    background: #d5ecf3;
+    color: #1d6a7e;
+    padding: 1px 6px;
+    border-radius: 999px;
+}
+
+.sessionCardDate {
+    font-size: 0.73rem;
+    color: var(--muted);
 }

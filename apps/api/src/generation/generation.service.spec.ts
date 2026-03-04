@@ -3,20 +3,73 @@ import { GenerationService } from "./generation.service";
 import type { DatabaseService } from "../database/database.service";
 import type { ContentIngestionService } from "../sync/content-ingestion.service";
 import type { AgentRunnerService } from "./agent-runner.service";
+import type { RuleRouterResolution, RuleRouterService, RuleTaskType } from "./rule-router.service";
 
 class RunnerStub {
   lastPrompt = "";
   prompts: string[] = [];
+  taskTypes: string[] = [];
   private readonly queuedOutputs: string[] = [];
 
   enqueueOutput(output: string): void {
     this.queuedOutputs.push(output);
   }
 
-  async run(prompt: string): Promise<string> {
+  async run(
+    prompt: string,
+    providerOrOptions?: string | { taskType?: string },
+    maybeOptions?: { taskType?: string }
+  ): Promise<string> {
+    const options =
+      typeof providerOrOptions === "string"
+        ? maybeOptions
+        : providerOrOptions;
     this.lastPrompt = prompt;
     this.prompts.push(prompt);
+    this.taskTypes.push(options?.taskType ?? "unspecified");
     return this.queuedOutputs.shift() ?? "# generated";
+  }
+}
+
+class RuleRouterStub {
+  resolve(taskType: RuleTaskType, targetAgentId: string): RuleRouterResolution {
+    const operatingFilesByTask: Record<RuleTaskType, string[]> = {
+      generation: [
+        "AGENTS.md",
+        "rules/blog-clarification.md",
+        "rules/blog.md",
+        "rules/blog-prompt.md",
+        "review-guide/blog.md"
+      ],
+      clarification: [
+        "rules/blog-clarification.md",
+        "rules/blog.md"
+      ],
+      review: [
+        "rules/blog-review.md",
+        "review-guide/blog.md"
+      ]
+    };
+    const includedFiles = ["rules/security.md", ...operatingFilesByTask[taskType]];
+    const promptBlock = [
+      "[RULE ROUTER CONTEXT]",
+      `- task_type: ${taskType}`,
+      `- target_agent_id: ${targetAgentId}`,
+      "- target_agent_mode: api",
+      "- router_executor_agent_id: claude-cli",
+      "- mode: inline",
+      "",
+      ...includedFiles.map((filePath) => `[OPERATING GUIDELINES: ${filePath}]\n(inline fixture)`)
+    ].join("\n");
+
+    return {
+      taskType,
+      targetAgentId,
+      targetAgentMode: "api",
+      inlineRules: true,
+      includedFiles,
+      promptBlock
+    };
   }
 }
 
@@ -88,13 +141,15 @@ describe("GenerationService retrospective prompt", () => {
   it("builds timeline/theme/evidence structured prompt with citations", async () => {
     const db = createDb();
     const runner = new RunnerStub();
+    const ruleRouter = new RuleRouterStub();
     const ingestion = {
       ingestSource: async () => 0
     };
     const service = new GenerationService(
       { connection: db } as unknown as DatabaseService,
       ingestion as unknown as ContentIngestionService,
-      runner as unknown as AgentRunnerService
+      runner as unknown as AgentRunnerService,
+      ruleRouter as unknown as RuleRouterService
     );
 
     const now = new Date().toISOString();
@@ -183,13 +238,12 @@ describe("GenerationService retrospective prompt", () => {
 
     await service.generateFromSession("s1", "claude", "회고형", "마크다운");
 
-    expect(runner.lastPrompt).toContain("[KEY EVENTS INPUT]");
-    expect(runner.lastPrompt).toContain("[THEMATIC INSIGHTS INPUT]");
-    expect(runner.lastPrompt).toContain("[EVIDENCE INPUT]");
+    expect(runner.taskTypes).toEqual(expect.arrayContaining(["clarification", "generation"]));
+    expect(runner.lastPrompt).toContain("[RULE ROUTER CONTEXT]");
+    expect(runner.lastPrompt).toContain("[CONTENT ITEMS FROM DATA SOURCES]");
     expect(runner.lastPrompt).toContain("C1");
     expect(runner.lastPrompt).toContain("https://github.com/acme/velogen/commit/abc123");
-    expect(runner.lastPrompt).toContain("[OPERATING GUIDELINES (path only)]");
-    expect(runner.lastPrompt).toContain("- rules/blog-prompt.md");
+    expect(runner.lastPrompt).toContain("[OPERATING GUIDELINES: rules/blog-prompt.md]");
   });
 
   it("switches to compact prompt when prompt size exceeds budget", async () => {
@@ -199,13 +253,15 @@ describe("GenerationService retrospective prompt", () => {
     try {
       const db = createDb();
       const runner = new RunnerStub();
+      const ruleRouter = new RuleRouterStub();
       const ingestion = {
         ingestSource: async () => 0
       };
       const service = new GenerationService(
         { connection: db } as unknown as DatabaseService,
         ingestion as unknown as ContentIngestionService,
-        runner as unknown as AgentRunnerService
+        runner as unknown as AgentRunnerService,
+        ruleRouter as unknown as RuleRouterService
       );
 
       const now = new Date().toISOString();
@@ -289,7 +345,8 @@ describe("GenerationService retrospective prompt", () => {
 
       await service.generateFromSession("s2", "claude", "회고형", "마크다운");
 
-      expect(runner.lastPrompt).toContain("[COMPACT EVIDENCE INPUT]");
+      expect(runner.lastPrompt).toContain("[RULE ROUTER CONTEXT]");
+      expect(runner.lastPrompt).toContain("C1 | 2026-01");
     } finally {
       if (previous === undefined) {
         delete process.env.PROMPT_MAX_CHARS;
@@ -302,13 +359,15 @@ describe("GenerationService retrospective prompt", () => {
   it("returns agent-led clarification when tone and format are missing", async () => {
     const db = createDb();
     const runner = new RunnerStub();
+    const ruleRouter = new RuleRouterStub();
     const ingestion = {
       ingestSource: async () => 0
     };
     const service = new GenerationService(
       { connection: db } as unknown as DatabaseService,
       ingestion as unknown as ContentIngestionService,
-      runner as unknown as AgentRunnerService
+      runner as unknown as AgentRunnerService,
+      ruleRouter as unknown as RuleRouterService
     );
 
     const now = new Date().toISOString();
@@ -335,13 +394,15 @@ describe("GenerationService retrospective prompt", () => {
   it("skips clarification when skipPreflight is true", async () => {
     const db = createDb();
     const runner = new RunnerStub();
+    const ruleRouter = new RuleRouterStub();
     const ingestion = {
       ingestSource: async () => 0
     };
     const service = new GenerationService(
       { connection: db } as unknown as DatabaseService,
       ingestion as unknown as ContentIngestionService,
-      runner as unknown as AgentRunnerService
+      runner as unknown as AgentRunnerService,
+      ruleRouter as unknown as RuleRouterService
     );
 
     const now = new Date().toISOString();
@@ -379,13 +440,15 @@ describe("GenerationService retrospective prompt", () => {
   it("returns data-coverage clarifying questions when context is insufficient", async () => {
     const db = createDb();
     const runner = new RunnerStub();
+    const ruleRouter = new RuleRouterStub();
     const ingestion = {
       ingestSource: async () => 0
     };
     const service = new GenerationService(
       { connection: db } as unknown as DatabaseService,
       ingestion as unknown as ContentIngestionService,
-      runner as unknown as AgentRunnerService
+      runner as unknown as AgentRunnerService,
+      ruleRouter as unknown as RuleRouterService
     );
 
     const now = new Date().toISOString();
@@ -456,6 +519,7 @@ describe("GenerationService retrospective prompt", () => {
   it("uses provider response to ask conversational clarification questions", async () => {
     const db = createDb();
     const runner = new RunnerStub();
+    const ruleRouter = new RuleRouterStub();
     runner.enqueueOutput(JSON.stringify({
       requiresClarification: true,
       message: "초안을 만들기 전에 방향을 조금만 더 정하고 싶습니다.",
@@ -472,7 +536,8 @@ describe("GenerationService retrospective prompt", () => {
     const service = new GenerationService(
       { connection: db } as unknown as DatabaseService,
       ingestion as unknown as ContentIngestionService,
-      runner as unknown as AgentRunnerService
+      runner as unknown as AgentRunnerService,
+      ruleRouter as unknown as RuleRouterService
     );
 
     const now = new Date().toISOString();
@@ -520,19 +585,22 @@ describe("GenerationService retrospective prompt", () => {
         })
       ])
     );
+    expect(runner.taskTypes).toEqual(["clarification"]);
     expect(runner.prompts[0]).toContain("[ALREADY ANSWERED]");
   });
 
   it("filters already answered clarification questions and proceeds with generation", async () => {
     const db = createDb();
     const runner = new RunnerStub();
+    const ruleRouter = new RuleRouterStub();
     const ingestion = {
       ingestSource: async () => 0
     };
     const service = new GenerationService(
       { connection: db } as unknown as DatabaseService,
       ingestion as unknown as ContentIngestionService,
-      runner as unknown as AgentRunnerService
+      runner as unknown as AgentRunnerService,
+      ruleRouter as unknown as RuleRouterService
     );
 
     const now = new Date().toISOString();
@@ -611,13 +679,15 @@ describe("GenerationService retrospective prompt", () => {
   it("forces generation at max clarification turn with fallback notice in prompt", async () => {
     const db = createDb();
     const runner = new RunnerStub();
+    const ruleRouter = new RuleRouterStub();
     const ingestion = {
       ingestSource: async () => 0
     };
     const service = new GenerationService(
       { connection: db } as unknown as DatabaseService,
       ingestion as unknown as ContentIngestionService,
-      runner as unknown as AgentRunnerService
+      runner as unknown as AgentRunnerService,
+      ruleRouter as unknown as RuleRouterService
     );
 
     const now = new Date().toISOString();

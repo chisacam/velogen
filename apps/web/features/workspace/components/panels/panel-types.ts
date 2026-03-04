@@ -1,4 +1,4 @@
-import type { AgentProvider, GenerationClarificationAnswer, GenerationClarificationResponse, SourceSummary, BlogReviewResult } from "@velogen/shared";
+import type { AgentConfig, AgentProvider, GenerationClarificationAnswer, GenerationClarificationResponse, SourceSummary, BlogReviewResult } from "@velogen/shared";
 import type { FormEvent } from "react";
 
 import type {
@@ -49,6 +49,7 @@ export type SessionPanelProps = {
   selectedSessionId: string;
   setSelectedSessionId: (sessionId: string) => void;
   sessions: SessionSummary[];
+  agents: AgentConfig[];
   tone: string;
   setTone: (tone: string) => void;
   format: string;
@@ -140,4 +141,6 @@ export type GenerationPanelProps = {
   setTone: (tone: string) => void;
   format: string;
   setFormat: (format: string) => void;
+  generationStage?: string;
+  selectedSessionId?: string;
 };

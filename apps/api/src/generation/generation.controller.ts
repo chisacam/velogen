@@ -3,6 +3,7 @@ import type { AgentProvider, GenerateBlogDto, GenerationClarificationContext } f
 import type { Response } from "express";
 import { SessionsService } from "../sessions/sessions.service";
 import { GenerationService } from "./generation.service";
+import { AgentConfigService } from "./agent-config.service";
 
 function getMessage(error: unknown): string {
   if (error instanceof Error) {
@@ -58,7 +59,11 @@ function parseClarificationContext(value?: string): GenerationClarificationConte
 
 @Controller("sessions/:sessionId/generate")
 export class GenerationController {
-  constructor(private readonly sessionsService: SessionsService, private readonly generationService: GenerationService) { }
+  constructor(
+    private readonly sessionsService: SessionsService,
+    private readonly generationService: GenerationService,
+    private readonly agentConfigService: AgentConfigService
+  ) { }
 
   @Post()
   generate(@Param("sessionId") sessionId: string, @Body() payload?: GenerateBlogDto) {
@@ -89,9 +94,9 @@ export class GenerationController {
     @Res() res: Response
   ): Promise<void> {
     const request = payload ?? {};
-    const allowedProviders: AgentProvider[] = ["mock", "claude", "codex", "opencode", "gemini"];
     const providerParam = request.provider ?? "mock";
-    const provider = allowedProviders.includes(providerParam) ? providerParam : "mock";
+    const agent = this.agentConfigService.getAgent(providerParam);
+    const provider = agent ? providerParam : "mock";
 
     await this.streamGeneration(
       res,
@@ -114,10 +119,8 @@ export class GenerationController {
     @Res() res: Response
   ): Promise<void> {
     const providerParam = query.provider ?? "mock";
-    const allowedProviders: AgentProvider[] = ["mock", "claude", "codex", "opencode", "gemini"];
-    const provider = allowedProviders.includes(providerParam as AgentProvider)
-      ? (providerParam as AgentProvider)
-      : "mock";
+    const agent = this.agentConfigService.getAgent(providerParam);
+    const provider = agent ? providerParam : "mock";
 
     await this.streamGeneration(
       res,
@@ -164,6 +167,9 @@ export class GenerationController {
         format,
         (chunk) => {
           send({ type: "chunk", chunk });
+        },
+        (stage, message) => {
+          send({ type: "status", stage, message });
         },
         userInstruction,
         refinePostId,

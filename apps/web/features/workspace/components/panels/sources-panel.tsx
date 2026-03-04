@@ -119,7 +119,9 @@ export function SourcesPanel({
       <h3>Source Pool</h3>
       <div className="tableLike">
         {sources.length === 0 ? (
-          <p>No sources yet.</p>
+          <div className={commonStyles.emptyStateCard}>
+            <p>소스가 없습니다. 위 폼에서 Git 저장소나 Notion 페이지를 추가하세요.</p>
+          </div>
         ) : (
           sources.map((source) => {
             const attached = sessionSources.some((sessionSource) => sessionSource.sourceId === source.id);

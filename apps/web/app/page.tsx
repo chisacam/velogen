@@ -45,6 +45,7 @@ export default function HomePage() {
             selectedSessionId={controller.selectedSessionId}
             setSelectedSessionId={controller.setSelectedSessionId}
             sessions={controller.sessions}
+            agents={controller.agents}
             tone={controller.tone}
             setTone={controller.setTone}
             format={controller.format}
@@ -132,6 +133,8 @@ export default function HomePage() {
             userInstruction={controller.userInstruction}
             setUserInstruction={controller.setUserInstruction}
             selectedPostId={controller.selectedPostId}
+            selectedSessionId={controller.selectedSessionId}
+            generationStage={controller.generationStage}
           />
         ) : null}
 

@@ -21,6 +21,11 @@ export class SessionsController {
     return this.sessionsService.updateSessionConfig(sessionId, payload);
   }
 
+  @Get(":sessionId/sources/preview")
+  getSourcesPreview(@Param("sessionId") sessionId: string) {
+    return this.sessionsService.getSourcesPreview(sessionId);
+  }
+
   @Get(":sessionId/sources")
   listSessionSources(@Param("sessionId") sessionId: string) {
     return this.sessionsService.listSessionSources(sessionId);

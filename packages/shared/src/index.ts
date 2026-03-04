@@ -1,14 +1,43 @@
 export type SourceType = "repo" | "notion";
 
 /**
- * AI 에이전트 프로바이더 타입
- * - mock: 로컬 목 생성 (의존성 없음)
- * - claude: Anthropic Claude Code CLI (`claude --print`)
- * - codex: OpenAI Codex CLI (`codex --approval-mode full-auto`)
- * - opencode: Opencode CLI (`opencode run`)
- * - gemini: Google Gemini CLI (`gemini`)
+ * AI 에이전트 프로바이더 식별자.
+ * 사용자 정의(agents.json) 프로바이더 ID가 올 수 있으므로 string 타입으로 확장합니다.
  */
-export type AgentProvider = "mock" | "claude" | "codex" | "opencode" | "gemini";
+export type AgentProvider = string;
+
+export interface BaseAgentConfig {
+  id: string;
+  name: string;
+  provider: string; // "claude" | "codex" | "gemini" | "mock" | "opencode"
+}
+
+export interface CliAgentConfig extends BaseAgentConfig {
+  mode: "cli";
+  command?: string;
+  args?: string[];
+}
+
+export interface ApiAgentConfig extends BaseAgentConfig {
+  mode: "api";
+  model?: string;
+}
+
+export type AgentConfig = CliAgentConfig | ApiAgentConfig;
+
+export type RuleRouterInlinePolicy = "always" | "api-only";
+
+export interface RuleRouterConfig {
+  enabled: boolean;
+  strictSecurity: boolean;
+  inlinePolicy: RuleRouterInlinePolicy;
+  maxPromptChars: number;
+}
+
+export interface AgentsFileConfig {
+  router?: Partial<RuleRouterConfig>;
+  agents: AgentConfig[];
+}
 
 export interface RepoSourceConfig {
   repoUrl?: string;
@@ -136,12 +165,14 @@ export interface BlogPostResult {
   createdAt: string;
   updatedAt: string;
   generationMeta?: GenerationMeta;
+  promptPreview?: string;
 }
 
 export interface BlogReviewSuggestion {
   originalText: string;
   suggestedText: string;
   reason: string;
+  severity?: "low" | "medium" | "high";
 }
 
 export interface BlogReviewResult {

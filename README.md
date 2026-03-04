@@ -85,6 +85,13 @@ brew install p7zip
 
 상세 환경변수 예시는 `apps/api/.env.example` 참고.
 
+### Rule Router (CLI-only)
+
+- 규칙 라우팅은 `agents.json`의 `router` 설정으로 제어합니다.
+- `router.executorAgentId`는 반드시 `agents.json`에 정의된 `mode: "cli"` 에이전트여야 합니다.
+- API 에이전트 호출 시 로컬 규칙 파일을 직접 읽을 수 없으므로, Rule Router가 규칙 문서를 로컬에서 읽어 프롬프트에 인라인으로 주입합니다.
+- 기본 보안 규칙(`rules/security.md`)은 항상 최우선으로 포함됩니다.
+
 ## API 문서
 
 백엔드 서버 API 목록과 설명은 [`API.md`](./API.md) 문서를 참고해 주세요.

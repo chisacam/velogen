@@ -10,7 +10,12 @@ export function ToastStack({ toasts }: ToastStackProps) {
     <div className={commonStyles.toastStack}>
       {toasts.map((toast) => (
         <div key={toast.id} className={`${commonStyles.toastItem} ${commonStyles[toast.kind] || ''}`}>
-          {toast.message}
+          <span>{toast.message}</span>
+          {toast.action ? (
+            <button type="button" className={commonStyles.toastAction} onClick={toast.action.onClick}>
+              {toast.action.label}
+            </button>
+          ) : null}
         </div>
       ))}
     </div>

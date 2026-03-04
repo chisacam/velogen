@@ -1,4 +1,4 @@
-import { useState } from "react";
+import { useRef, useState } from "react";
 import { type WorkspaceSidebarProps } from "./panel-types";
 
 import styles from "./workspace-sidebar.module.css";
@@ -17,6 +17,22 @@ export function WorkspaceSidebar({
   setPanel
 }: WorkspaceSidebarProps) {
   const [isInstructionOpen, setIsInstructionOpen] = useState(false);
+  const [copied, setCopied] = useState(false);
+  const promptDialogRef = useRef<HTMLDialogElement | null>(null);
+
+  const handleCopy = async (): Promise<void> => {
+    if (!generatedPost?.promptPreview) {
+      return;
+    }
+
+    try {
+      await navigator.clipboard.writeText(generatedPost.promptPreview);
+      setCopied(true);
+      setTimeout(() => setCopied(false), 1500);
+    } catch {
+      setCopied(false);
+    }
+  };
 
   return (
     <aside className={`${styles.sideNav} card`}>
@@ -76,29 +92,64 @@ export function WorkspaceSidebar({
           <section className={styles.sideMetaSection}>
             <strong>Generation Context</strong>
             {generatedPost?.generationMeta ? (
-              <div className={styles.sideContextBlock}>
-                <p><span>Provider</span><span>{generatedPost.generationMeta.provider}</span></p>
-                <p><span>Tone</span><span>{generatedPost.generationMeta.tone ?? "(none)"}</span></p>
-                <p><span>Format</span><span>{generatedPost.generationMeta.format ?? "(none)"}</span></p>
-                <p><span>Refine</span><span>{generatedPost.generationMeta.refinePostId ?? "new draft"}</span></p>
-                <p><span>Sources</span><span>{generatedPost.generationMeta.sources.length}</span></p>
-                {generatedPost.generationMeta?.userInstruction && generatedPost.generationMeta.userInstruction.trim() !== "" ? (
-                  <div className={styles.sideInstructionWrap}>
+              <>
+                <div className={styles.sideContextBlock}>
+                  <p><span>Provider</span><span>{generatedPost.generationMeta.provider}</span></p>
+                  <p><span>Tone</span><span>{generatedPost.generationMeta.tone ?? "(none)"}</span></p>
+                  <p><span>Format</span><span>{generatedPost.generationMeta.format ?? "(none)"}</span></p>
+                  <p><span>Refine</span><span>{generatedPost.generationMeta.refinePostId ?? "new draft"}</span></p>
+                  <p><span>Sources</span><span>{generatedPost.generationMeta.sources.length}</span></p>
+                  {generatedPost.generationMeta?.userInstruction && generatedPost.generationMeta.userInstruction.trim() !== "" ? (
+                    <div className={styles.sideInstructionWrap}>
+                      <button
+                        type="button"
+                        className={styles.sideInstructionToggle}
+                        onClick={() => setIsInstructionOpen((prev) => !prev)}
+                      >
+                        {isInstructionOpen ? "Hide Instruction" : "View Instruction"}
+                      </button>
+                      {isInstructionOpen && (
+                        <div className={styles.sideInstructionContent}>
+                          {generatedPost.generationMeta.userInstruction}
+                        </div>
+                      )}
+                    </div>
+                  ) : null}
+                </div>
+                {generatedPost.promptPreview ? (
+                  <div className={styles.sidePromptPreviewWrap}>
                     <button
                       type="button"
-                      className={styles.sideInstructionToggle}
-                      onClick={() => setIsInstructionOpen((prev) => !prev)}
+                      className={`secondary ${commonStyles.tinyButton}`}
+                      onClick={() => promptDialogRef.current?.showModal()}
                     >
-                      {isInstructionOpen ? "Hide Instruction" : "View Instruction"}
+                      프롬프트 보기
                     </button>
-                    {isInstructionOpen && (
-                      <div className={styles.sideInstructionContent}>
-                        {generatedPost.generationMeta.userInstruction}
+                    <dialog ref={promptDialogRef} className={styles.promptDialog}>
+                      <div className={styles.promptDialogHeader}>
+                        <h3>생성 프롬프트 미리보기</h3>
+                        <div className="row">
+                          <button
+                            type="button"
+                            className={`secondary ${commonStyles.tinyButton}`}
+                            onClick={() => void handleCopy()}
+                          >
+                            {copied ? "복사됨!" : "복사"}
+                          </button>
+                          <button
+                            type="button"
+                            className={`ghost ${commonStyles.tinyButton}`}
+                            onClick={() => promptDialogRef.current?.close()}
+                          >
+                            닫기
+                          </button>
+                        </div>
                       </div>
-                    )}
+                      <pre className={styles.promptPreviewContent}>{generatedPost.promptPreview}</pre>
+                    </dialog>
                   </div>
                 ) : null}
-              </div>
+              </>
             ) : (
               <p className={styles.sideMetaMuted}>No saved generation context</p>
             )}

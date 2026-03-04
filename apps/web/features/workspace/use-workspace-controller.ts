@@ -1,30 +1,34 @@
 "use client";
 
-import { FormEvent, useCallback, useEffect, useMemo, useRef, useState } from "react";
+import { FormEvent, useCallback, useEffect, useMemo, useRef } from "react";
 import type {
-  AgentProvider,
+  AgentConfig,
+  BlogReviewResult,
   GenerationClarificationAnswer,
   GenerationClarificationContext,
+  GenerationClarificationQuestion,
   GenerationClarificationResponse,
-  SourceSummary,
-  BlogReviewResult
+  SourceSummary
 } from "@velogen/shared";
+
 import { API_BASE, apiRequest } from "../../lib/api-client";
 import { PERIOD_OPTIONS } from "./constants";
+import { useEditorStore } from "./stores/editor.store";
+import { useGenerationStore } from "./stores/generation.store";
+import { useReviewStore } from "./stores/review.store";
+import { useSessionStore } from "./stores/session.store";
+import { useSourceStore } from "./stores/source.store";
+import { useUiStore } from "./stores/ui.store";
 import type {
-  EditorMode,
   GenerationConversationTurn,
   GenerationMode,
   GeneratedPost,
+  PostSummary,
   PostRevision,
   PostRevisionDetail,
-  PostSummary,
   SessionSource,
   SessionSummary,
-  ToastKind,
-  ToastMessage,
-  WorkspaceNavItem,
-  WorkspacePanel
+  WorkspaceNavItem
 } from "./types";
 import { buildMarkdownFileName, extractTitleFromMarkdown, formatSourceDisplayValue } from "./utils";
 
@@ -32,10 +36,13 @@ const NAV_ITEMS: WorkspaceNavItem[] = [
   { key: "session", icon: "S", label: "Session" },
   { key: "sources", icon: "R", label: "Sources" },
   { key: "editor", icon: "E", label: "Editor" },
-  { key: "posts", icon: "P", label: "Posts" },
+  { key: "posts", icon: "P", label: "Posts" }
 ];
 
 const CLARIFICATION_CONVERSATION_STORAGE_KEY = "velogen:clarification-conversations:v2";
+
+type AgentConversationTurn = Extract<GenerationConversationTurn, { role: "agent" }>;
+type UserConversationTurn = Extract<GenerationConversationTurn, { role: "user" }>;
 
 function buildConversationThreadKey(
   sessionId: string,
@@ -65,54 +72,226 @@ function mergeConversationTurns(
   return Array.from(byId.values());
 }
 
+function isRecord(value: unknown): value is Record<string, unknown> {
+  return typeof value === "object" && value !== null;
+}
+
+function normalizeStoredQuestion(value: unknown): GenerationClarificationQuestion | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const id = typeof value.id === "string" ? value.id : "";
+  const question = typeof value.question === "string" ? value.question : "";
+  const rationale = typeof value.rationale === "string" ? value.rationale : undefined;
+
+  if (!id || !question) {
+    return null;
+  }
+
+  if (rationale) {
+    return { id, question, rationale };
+  }
+
+  return { id, question };
+}
+
+function normalizeStoredAnswer(value: unknown): GenerationClarificationAnswer | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const questionId = typeof value.questionId === "string" ? value.questionId : "";
+  const question = typeof value.question === "string" ? value.question : "";
+  const answer = typeof value.answer === "string" ? value.answer : "";
+
+  if (!questionId || !question || !answer) {
+    return null;
+  }
+
+  return {
+    questionId,
+    question,
+    answer
+  };
+}
+
+function normalizeStoredTurn(value: unknown): GenerationConversationTurn | null {
+  if (!isRecord(value)) {
+    return null;
+  }
+
+  const id = typeof value.id === "string" ? value.id : "";
+  const role = value.role;
+
+  if (!id || (role !== "agent" && role !== "user")) {
+    return null;
+  }
+
+  if (role === "agent") {
+    const message = typeof value.message === "string" ? value.message : "";
+    const questions = Array.isArray(value.questions)
+      ? value.questions
+          .map((question) => normalizeStoredQuestion(question))
+          .filter((question): question is GenerationClarificationQuestion => question !== null)
+      : [];
+
+    return {
+      id,
+      role,
+      message,
+      questions
+    };
+  }
+
+  const answers = Array.isArray(value.answers)
+    ? value.answers
+        .map((answer) => normalizeStoredAnswer(answer))
+        .filter((answer): answer is GenerationClarificationAnswer => answer !== null)
+    : [];
+
+  return {
+    id,
+    role,
+    answers
+  };
+}
+
+function buildClarificationFromConversation(
+  turns: GenerationConversationTurn[],
+  lastAgentTurn: AgentConversationTurn
+): GenerationClarificationResponse {
+  const allUserAnswers = turns
+    .filter((turn): turn is UserConversationTurn => turn.role === "user")
+    .flatMap((turn) => turn.answers ?? []);
+
+  return {
+    requiresClarification: true,
+    message: lastAgentTurn.message,
+    clarifyingQuestions: lastAgentTurn.questions,
+    missing: [],
+    defaults: { tone: "", format: "" },
+    context: { answers: allUserAnswers, turn: 0, maxTurns: 3 }
+  };
+}
+
 export type WorkspaceController = ReturnType<typeof useWorkspaceController>;
 
 export function useWorkspaceController() {
-  const [sources, setSources] = useState<SourceSummary[]>([]);
-  const [sessions, setSessions] = useState<SessionSummary[]>([]);
-  const [selectedSessionId, setSelectedSessionId] = useState("");
-  const [sessionSources, setSessionSources] = useState<SessionSource[]>([]);
-  const [posts, setPosts] = useState<PostSummary[]>([]);
-  const [generatedPost, setGeneratedPost] = useState<GeneratedPost | null>(null);
-  const [selectedPostId, setSelectedPostId] = useState("");
-  const [activeRevisionId, setActiveRevisionId] = useState<string | null>(null);
-  const [editorMode, setEditorMode] = useState<EditorMode>("split");
-  const [activePanel, setActivePanel] = useState<WorkspacePanel>("session");
-  const [isGenerating, setIsGenerating] = useState(false);
-  const [isGeneratingImages, setIsGeneratingImages] = useState(false);
-  const [autoGenerateImages, setAutoGenerateImages] = useState(false);
-  const [flashHeading, setFlashHeading] = useState(false);
-  const [flashCitation, setFlashCitation] = useState(false);
-  const [postTitleDraft, setPostTitleDraft] = useState("");
-  const [postBodyDraft, setPostBodyDraft] = useState("");
-  const [refinedPostBody, setRefinedPostBody] = useState<string | null>(null);
-  const [postStatusDraft, setPostStatusDraft] = useState<"draft" | "published">("draft");
-  const [clarification, setClarification] = useState<GenerationClarificationResponse | null>(null);
-  const [clarificationAnswers, setClarificationAnswers] = useState<GenerationClarificationAnswer[]>([]);
-  const [clarificationConversation, setClarificationConversation] = useState<GenerationConversationTurn[]>([]);
-  const [clarificationConversationByThread, setClarificationConversationByThread] = useState<Record<string, GenerationConversationTurn[]>>({});
-  const [isReviewing, setIsReviewing] = useState(false);
-  const [reviewResult, setReviewResult] = useState<BlogReviewResult | null>(null);
-  const [activeConversationThreadKey, setActiveConversationThreadKey] = useState("");
-  const [revisions, setRevisions] = useState<PostRevision[]>([]);
-  const [toasts, setToasts] = useState<ToastMessage[]>([]);
-  const [sessionTitle, setSessionTitle] = useState("Weekly Engineering Digest");
-  const [tone, setTone] = useState("");
-  const [format, setFormat] = useState("");
-  const [provider, setProvider] = useState<AgentProvider>("mock");
-  const [userInstruction, setUserInstruction] = useState("");
-  const [generateMode, setGenerateMode] = useState<GenerationMode>("new");
-  const [repoName, setRepoName] = useState("My Repo");
-  const [repoPath, setRepoPath] = useState("");
-  const [repoUrl, setRepoUrl] = useState("");
-  const [repoMonths, setRepoMonths] = useState("3");
-  const [repoCommitters, setRepoCommitters] = useState("");
-  const [notionName, setNotionName] = useState("Product Notes");
-  const [notionPageId, setNotionPageId] = useState("");
-  const [notionToken, setNotionToken] = useState("");
-  const [notionMonths, setNotionMonths] = useState("3");
-  const [status, setStatus] = useState("Ready");
-  const [genPanelOpen, setGenPanelOpen] = useState(true);
+  const ui = useUiStore();
+  const session = useSessionStore();
+  const source = useSourceStore();
+  const editor = useEditorStore();
+  const generation = useGenerationStore();
+  const review = useReviewStore();
+
+  const {
+    activePanel,
+    toasts,
+    status,
+    setPanel,
+    setActivePanel,
+    setStatus,
+    pushToast,
+  } = ui;
+
+  const {
+    agents,
+    sessions,
+    posts,
+    selectedSessionId,
+    sessionTitle,
+    tone,
+    format,
+    provider,
+    setAgents,
+    setSessions,
+    setPosts,
+    setSelectedSessionId,
+    setSessionTitle,
+    setTone,
+    setFormat,
+    setProvider,
+  } = session;
+
+  const {
+    sources,
+    sessionSources,
+    repoName,
+    repoPath,
+    repoUrl,
+    repoMonths,
+    repoCommitters,
+    notionName,
+    notionPageId,
+    notionToken,
+    notionMonths,
+    setSources,
+    setSessionSources,
+    setRepoName,
+    setRepoPath,
+    setRepoUrl,
+    setRepoMonths,
+    setRepoCommitters,
+    setNotionName,
+    setNotionPageId,
+    setNotionToken,
+    setNotionMonths,
+  } = source;
+
+  const {
+    generatedPost,
+    selectedPostId,
+    activeRevisionId,
+    editorMode,
+    postTitleDraft,
+    postBodyDraft,
+    postStatusDraft,
+    refinedPostBody,
+    revisions,
+    flashHeading,
+    flashCitation,
+    genPanelOpen,
+    setGeneratedPost,
+    setSelectedPostId,
+    setActiveRevisionId,
+    setEditorMode,
+    setPostTitleDraft,
+    setPostBodyDraft,
+    setPostStatusDraft,
+    setRefinedPostBody,
+    setRevisions,
+    setFlashHeading,
+    setFlashCitation,
+    setGenPanelOpen,
+  } = editor;
+
+  const {
+    isGenerating,
+    isGeneratingImages,
+    autoGenerateImages,
+    generateMode,
+    userInstruction,
+    clarification,
+    clarificationAnswers,
+    clarificationConversation,
+    clarificationConversationByThread,
+    activeConversationThreadKey,
+    generationStage,
+    setIsGenerating,
+    setIsGeneratingImages,
+    setAutoGenerateImages,
+    setGenerateMode,
+    setUserInstruction,
+    setClarification,
+    setClarificationAnswers,
+    setClarificationConversation,
+    setClarificationConversationByThread,
+    setActiveConversationThreadKey,
+    setGenerationStage,
+  } = generation;
+
+  const { isReviewing, reviewResult, setIsReviewing, setReviewResult } = review;
 
   const streamAbortRef = useRef<AbortController | null>(null);
   const previousHeadingCountRef = useRef(0);
@@ -120,154 +299,27 @@ export function useWorkspaceController() {
   const previousConversationThreadKeyRef = useRef("");
   const generationConversationThreadKeyRef = useRef("");
 
-  const selectedSession = useMemo(
+  const selectedSession = useMemo<SessionSummary | null>(
     () => sessions.find((item) => item.id === selectedSessionId) ?? null,
     [sessions, selectedSessionId]
   );
 
   const navItems = useMemo<WorkspaceNavItem[]>(() => NAV_ITEMS.slice(), []);
 
-  const pushToast = useCallback((message: string, kind: ToastKind = "info") => {
-    const id = `${Date.now()}-${Math.random().toString(16).slice(2)}`;
-    setToasts((current) => [...current, { id, message, kind }]);
-    setTimeout(() => {
-      setToasts((current) => current.filter((toast) => toast.id !== id));
-    }, 3200);
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-
-    try {
-      const raw = window.localStorage.getItem(CLARIFICATION_CONVERSATION_STORAGE_KEY);
-      if (!raw) {
+  const appendConversationTurn = useCallback(
+    (turn: GenerationConversationTurn): void => {
+      const threadKey = generationConversationThreadKeyRef.current || activeConversationThreadKey;
+      if (!threadKey) {
         return;
       }
 
-      const parsed = JSON.parse(raw) as unknown;
-      if (!parsed || typeof parsed !== "object") {
-        return;
-      }
-
-      const normalized: Record<string, GenerationConversationTurn[]> = {};
-      for (const [threadKey, turns] of Object.entries(parsed as Record<string, unknown>)) {
-        if (!Array.isArray(turns)) {
-          continue;
-        }
-
-        const validTurns = turns
-          .map((turn) => {
-            if (!turn || typeof turn !== "object") {
-              return null;
-            }
-
-            const candidate = turn as Record<string, unknown>;
-            const id = typeof candidate.id === "string" ? candidate.id : "";
-            const role = candidate.role;
-
-            if (!id || (role !== "agent" && role !== "user")) {
-              return null;
-            }
-
-            if (role === "agent") {
-              const message = typeof candidate.message === "string" ? candidate.message : "";
-              const questions = Array.isArray(candidate.questions) ? candidate.questions : [];
-              const normalizedQuestions = questions
-                .map((question) => {
-                  if (!question || typeof question !== "object") {
-                    return null;
-                  }
-                  const item = question as Record<string, unknown>;
-                  const questionId = typeof item.id === "string" ? item.id : "";
-                  const questionText = typeof item.question === "string" ? item.question : "";
-                  const rationale = typeof item.rationale === "string" ? item.rationale : undefined;
-                  if (!questionId || !questionText) {
-                    return null;
-                  }
-                  return {
-                    id: questionId,
-                    question: questionText,
-                    ...(rationale ? { rationale } : {})
-                  };
-                })
-                .filter((question): question is { id: string; question: string; rationale?: string } => question !== null);
-
-              return {
-                id,
-                role,
-                message,
-                questions: normalizedQuestions
-              } satisfies GenerationConversationTurn;
-            }
-
-            const answers = Array.isArray(candidate.answers) ? candidate.answers : [];
-            const normalizedAnswers = answers
-              .map((answer) => {
-                if (!answer || typeof answer !== "object") {
-                  return null;
-                }
-                const item = answer as Record<string, unknown>;
-                const questionId = typeof item.questionId === "string" ? item.questionId : "";
-                const question = typeof item.question === "string" ? item.question : "";
-                const answerText = typeof item.answer === "string" ? item.answer : "";
-                if (!questionId || !question || !answerText) {
-                  return null;
-                }
-                return {
-                  questionId,
-                  question,
-                  answer: answerText
-                };
-              })
-              .filter((answer): answer is GenerationClarificationAnswer => answer !== null);
-
-            return {
-              id,
-              role,
-              answers: normalizedAnswers
-            } satisfies GenerationConversationTurn;
-          })
-          .filter((turn): turn is GenerationConversationTurn => turn !== null);
-
-        if (validTurns.length > 0) {
-          normalized[threadKey] = validTurns;
-        }
-      }
-
-      setClarificationConversationByThread(normalized);
-    } catch {
-      // ignore malformed local cache
-    }
-  }, []);
-
-  useEffect(() => {
-    if (typeof window === "undefined") {
-      return;
-    }
-
-    try {
-      window.localStorage.setItem(
-        CLARIFICATION_CONVERSATION_STORAGE_KEY,
-        JSON.stringify(clarificationConversationByThread)
-      );
-    } catch {
-      // ignore storage write failures
-    }
-  }, [clarificationConversationByThread]);
-
-  const appendConversationTurn = useCallback((turn: GenerationConversationTurn): void => {
-    const threadKey = generationConversationThreadKeyRef.current || activeConversationThreadKey;
-    if (!threadKey) {
-      return;
-    }
-
-    setClarificationConversationByThread((current) => ({
-      ...current,
-      [threadKey]: [...(current[threadKey] ?? []), turn]
-    }));
-  }, [activeConversationThreadKey]);
+      setClarificationConversationByThread((current) => ({
+        ...current,
+        [threadKey]: [...(current[threadKey] ?? []), turn]
+      }));
+    },
+    [activeConversationThreadKey, setClarificationConversationByThread]
+  );
 
   const clearConversationForCurrentThread = useCallback((): void => {
     if (!activeConversationThreadKey) {
@@ -283,7 +335,7 @@ export function useWorkspaceController() {
         [activeConversationThreadKey]: []
       };
     });
-  }, [activeConversationThreadKey]);
+  }, [activeConversationThreadKey, setClarificationConversationByThread]);
 
   const insertImagesIntoMarkdown = useCallback(
     (body: string, images: Array<{ sectionTitle: string; mimeType: string; base64: string }>): string => {
@@ -325,17 +377,13 @@ export function useWorkspaceController() {
         setStatus("Ready");
       }
     },
-    [insertImagesIntoMarkdown, pushToast]
+    [insertImagesIntoMarkdown, pushToast, setIsGeneratingImages, setStatus]
   );
-
-  const setPanel = useCallback((panel: WorkspacePanel) => {
-    setActivePanel(panel);
-  }, []);
 
   const refreshSources = useCallback(async (): Promise<void> => {
     const data = await apiRequest<SourceSummary[]>("/sources");
     setSources(data);
-  }, []);
+  }, [setSources]);
 
   const refreshSessions = useCallback(async (): Promise<void> => {
     const data = await apiRequest<SessionSummary[]>("/sessions");
@@ -343,56 +391,93 @@ export function useWorkspaceController() {
     if (!selectedSessionId && data.length > 0) {
       setSelectedSessionId(data[0].id);
     }
-  }, [selectedSessionId]);
+  }, [selectedSessionId, setSelectedSessionId, setSessions]);
 
-  const refreshSessionDetails = useCallback(async (sessionId: string): Promise<void> => {
-    const [attachedSources, postList] = await Promise.all([
-      apiRequest<SessionSource[]>(`/sessions/${sessionId}/sources`),
-      apiRequest<PostSummary[]>(`/sessions/${sessionId}/posts`)
-    ]);
-    setSessionSources(attachedSources);
-    setPosts(postList);
-
-    if (postList.length > 0 && !selectedPostId) {
-      setSelectedPostId(postList[0].id);
+  const refreshAgents = useCallback(async (): Promise<void> => {
+    try {
+      const data = await apiRequest<AgentConfig[]>("/agents");
+      setAgents(data);
+    } catch {
+      // ignore
     }
-    if (postList.length === 0) {
-      setSelectedPostId("");
-      setGeneratedPost(null);
-      setPostTitleDraft("");
-      setPostBodyDraft("");
+  }, [setAgents]);
+
+  const refreshSessionDetails = useCallback(
+    async (sessionId: string): Promise<void> => {
+      const [attachedSources, postList] = await Promise.all([
+        apiRequest<SessionSource[]>(`/sessions/${sessionId}/sources`),
+        apiRequest<PostSummary[]>(`/sessions/${sessionId}/posts`)
+      ]);
+      setSessionSources(attachedSources);
+      setPosts(postList);
+
+      if (postList.length > 0 && !selectedPostId) {
+        setSelectedPostId(postList[0].id);
+      }
+      if (postList.length === 0) {
+        setSelectedPostId("");
+        setGeneratedPost(null);
+        setPostTitleDraft("");
+        setPostBodyDraft("");
+        setRefinedPostBody(null);
+        setPostStatusDraft("draft");
+        setRevisions([]);
+        setReviewResult(null);
+      }
+    },
+    [
+      selectedPostId,
+      setGeneratedPost,
+      setPostBodyDraft,
+      setPosts,
+      setPostStatusDraft,
+      setPostTitleDraft,
+      setRefinedPostBody,
+      setRevisions,
+      setReviewResult,
+      setSelectedPostId,
+      setSessionSources,
+    ]
+  );
+
+  const loadPost = useCallback(
+    async (sessionId: string, postId: string): Promise<void> => {
+      const [post, revisionsData] = await Promise.all([
+        apiRequest<GeneratedPost>(`/sessions/${sessionId}/posts/${postId}`),
+        apiRequest<PostRevision[]>(`/sessions/${sessionId}/posts/${postId}/revisions`)
+      ]);
+      setGeneratedPost(post);
+      setPostTitleDraft(post.title);
+      setPostBodyDraft(post.body);
       setRefinedPostBody(null);
-      setPostStatusDraft("draft");
-      setRevisions([]);
-      setReviewResult(null);
-    }
-  }, [selectedPostId]);
-
-  const loadPost = useCallback(async (sessionId: string, postId: string): Promise<void> => {
-    const [post, revisionsData] = await Promise.all([
-      apiRequest<GeneratedPost>(`/sessions/${sessionId}/posts/${postId}`),
-      apiRequest<PostRevision[]>(`/sessions/${sessionId}/posts/${postId}/revisions`)
-    ]);
-    setGeneratedPost(post);
-    setPostTitleDraft(post.title);
-    setPostBodyDraft(post.body);
-    setRefinedPostBody(null);
-    setPostStatusDraft(post.status);
-    setSelectedPostId(post.id);
-    setActiveRevisionId(null);
-    setRevisions(revisionsData);
-    setReviewResult(post.reviewResult ?? null);
-  }, []);
+      setPostStatusDraft(post.status);
+      setSelectedPostId(post.id);
+      setActiveRevisionId(null);
+      setRevisions(revisionsData);
+      setReviewResult(post.reviewResult ?? null);
+    },
+    [
+      setActiveRevisionId,
+      setGeneratedPost,
+      setPostBodyDraft,
+      setPostStatusDraft,
+      setPostTitleDraft,
+      setRefinedPostBody,
+      setRevisions,
+      setReviewResult,
+      setSelectedPostId,
+    ]
+  );
 
   useEffect(() => {
     void (async () => {
       try {
-        await Promise.all([refreshSources(), refreshSessions()]);
+        await Promise.all([refreshAgents(), refreshSources(), refreshSessions()]);
       } catch (error) {
         setStatus(error instanceof Error ? error.message : "Failed to initialize");
       }
     })();
-  }, [refreshSessions, refreshSources]);
+  }, [refreshAgents, refreshSessions, refreshSources, setStatus]);
 
   useEffect(() => {
     if (!selectedSessionId) {
@@ -402,6 +487,7 @@ export function useWorkspaceController() {
       setClarificationAnswers([]);
       setClarificationConversation([]);
       setActiveConversationThreadKey("");
+      setGenerationStage("");
       previousConversationThreadKeyRef.current = "";
       generationConversationThreadKeyRef.current = "";
       setActiveRevisionId(null);
@@ -415,7 +501,19 @@ export function useWorkspaceController() {
         setStatus(error instanceof Error ? error.message : "Failed to refresh session details");
       }
     })();
-  }, [refreshSessionDetails, selectedSessionId]);
+  }, [
+    refreshSessionDetails,
+    selectedSessionId,
+    setActiveConversationThreadKey,
+    setActiveRevisionId,
+    setClarification,
+    setClarificationAnswers,
+    setClarificationConversation,
+    setGenerationStage,
+    setPosts,
+    setSessionSources,
+    setStatus,
+  ]);
 
   useEffect(() => {
     const nextThreadKey = buildConversationThreadKey(
@@ -425,7 +523,7 @@ export function useWorkspaceController() {
       generateMode
     );
     setActiveConversationThreadKey(nextThreadKey);
-  }, [activeRevisionId, generateMode, selectedPostId, selectedSessionId]);
+  }, [activeRevisionId, generateMode, selectedPostId, selectedSessionId, setActiveConversationThreadKey]);
 
   useEffect(() => {
     if (!activeConversationThreadKey) {
@@ -444,30 +542,24 @@ export function useWorkspaceController() {
     const turns = clarificationConversationByThread[activeConversationThreadKey] ?? [];
     setClarificationConversation(turns);
 
-    // Hydrate clarification state on refresh if the last turn was a pending agent question
     if (turns.length > 0) {
       const lastTurn = turns[turns.length - 1];
-      if (lastTurn.role === "agent" && lastTurn.questions && lastTurn.questions.length > 0) {
+      if (lastTurn.role === "agent" && lastTurn.questions.length > 0) {
         setClarification((current) => {
           if (current) {
             return current;
           }
-          const allUserAnswers = turns
-            .filter((t): t is Extract<GenerationConversationTurn, { role: "user" }> => t.role === "user")
-            .flatMap((t) => t.answers ?? []);
-
-          return {
-            requiresClarification: true,
-            message: lastTurn.message,
-            clarifyingQuestions: lastTurn.questions,
-            missing: [],
-            defaults: { tone: "", format: "" },
-            context: { answers: allUserAnswers, turn: 0, maxTurns: 3 }
-          } as unknown as GenerationClarificationResponse;
+          return buildClarificationFromConversation(turns, lastTurn);
         });
       }
     }
-  }, [activeConversationThreadKey, clarificationConversationByThread]);
+  }, [
+    activeConversationThreadKey,
+    clarificationConversationByThread,
+    setClarification,
+    setClarificationAnswers,
+    setClarificationConversation,
+  ]);
 
   useEffect(() => {
     if (!selectedSessionId || !selectedPostId) {
@@ -481,7 +573,7 @@ export function useWorkspaceController() {
         setStatus(error instanceof Error ? error.message : "Failed to load post");
       }
     })();
-  }, [loadPost, selectedPostId, selectedSessionId]);
+  }, [loadPost, selectedPostId, selectedSessionId, setStatus]);
 
   useEffect(() => {
     if (!selectedSession) {
@@ -490,7 +582,7 @@ export function useWorkspaceController() {
     setTone(selectedSession.tone ?? "");
     setFormat(selectedSession.format ?? "");
     setProvider(selectedSession.provider ?? "mock");
-  }, [selectedSession]);
+  }, [selectedSession, setFormat, setProvider, setTone]);
 
   useEffect(() => {
     return () => {
@@ -517,7 +609,7 @@ export function useWorkspaceController() {
 
     previousHeadingCountRef.current = headingCount;
     previousCitationCountRef.current = citationCount;
-  }, [postBodyDraft]);
+  }, [postBodyDraft, setFlashCitation, setFlashHeading]);
 
   useEffect(() => {
     const extracted = extractTitleFromMarkdown(postBodyDraft);
@@ -525,75 +617,140 @@ export function useWorkspaceController() {
       return;
     }
     setPostTitleDraft(extracted);
-  }, [isGenerating, postBodyDraft]);
+  }, [isGenerating, postBodyDraft, setPostTitleDraft]);
 
-  const onCreateSession = useCallback(async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    setStatus("Creating session...");
-    try {
-      const created = await apiRequest<{ id: string; title: string }>("/sessions", {
-        method: "POST",
-        body: JSON.stringify({ title: sessionTitle })
-      });
-      await refreshSessions();
-      setSelectedSessionId(created.id);
-      setPanel("session");
-      setStatus("Session created");
-      pushToast("Session created", "success");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Failed to create session");
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
     }
-  }, [pushToast, refreshSessions, sessionTitle, setPanel]);
 
-  const onCreateRepoSource = useCallback(async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    setStatus("Creating repo source...");
     try {
-      await apiRequest<SourceSummary>("/sources", {
-        method: "POST",
-        body: JSON.stringify({
-          name: repoName,
-          type: "repo",
-          repoConfig: {
-            repoPath: repoPath || undefined,
-            repoUrl: repoUrl || undefined,
-            sinceMonths: Number.parseInt(repoMonths, 10) || 3,
-            committers: repoCommitters
-              .split(",")
-              .map((item) => item.trim())
-              .filter((item) => item.length > 0)
-          }
-        })
-      });
-      await refreshSources();
-      setStatus("Repo source created");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Failed to create repo source");
-    }
-  }, [refreshSources, repoCommitters, repoMonths, repoName, repoPath, repoUrl]);
+      const raw = window.localStorage.getItem(CLARIFICATION_CONVERSATION_STORAGE_KEY);
+      if (!raw) {
+        return;
+      }
 
-  const onCreateNotionSource = useCallback(async (event: FormEvent<HTMLFormElement>): Promise<void> => {
-    event.preventDefault();
-    setStatus("Creating notion source...");
-    try {
-      await apiRequest<SourceSummary>("/sources", {
-        method: "POST",
-        body: JSON.stringify({
-          name: notionName,
-          type: "notion",
-          notionConfig: {
-            pageId: notionPageId,
-            token: notionToken,
-            sinceMonths: Number.parseInt(notionMonths, 10) || 3
-          }
-        })
-      });
-      await refreshSources();
-      setStatus("Notion source created");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Failed to create notion source");
+      const parsed: unknown = JSON.parse(raw);
+      if (!isRecord(parsed)) {
+        return;
+      }
+
+      const normalized: Record<string, GenerationConversationTurn[]> = {};
+
+      for (const [threadKey, turns] of Object.entries(parsed)) {
+        if (!Array.isArray(turns)) {
+          continue;
+        }
+
+        const validTurns = turns
+          .map((turn) => normalizeStoredTurn(turn))
+          .filter((turn): turn is GenerationConversationTurn => turn !== null);
+
+        if (validTurns.length > 0) {
+          normalized[threadKey] = validTurns;
+        }
+      }
+
+      setClarificationConversationByThread(normalized);
+    } catch {
+      // ignore malformed local cache
     }
-  }, [notionMonths, notionName, notionPageId, notionToken, refreshSources]);
+  }, [setClarificationConversationByThread]);
+
+  useEffect(() => {
+    if (typeof window === "undefined") {
+      return;
+    }
+
+    try {
+      window.localStorage.setItem(
+        CLARIFICATION_CONVERSATION_STORAGE_KEY,
+        JSON.stringify(clarificationConversationByThread)
+      );
+    } catch {
+      // ignore storage write failures
+    }
+  }, [clarificationConversationByThread]);
+
+  const onCreateSession = useCallback(
+    async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+      event.preventDefault();
+      setStatus("Creating session...");
+      try {
+        const created = await apiRequest<{ id: string; title: string }>("/sessions", {
+          method: "POST",
+          body: JSON.stringify({ title: sessionTitle })
+        });
+        await refreshSessions();
+        setSelectedSessionId(created.id);
+        setPanel("session");
+        setStatus("Session created");
+        pushToast("Session created", "success", {
+          label: "소스 추가",
+          onClick: () => setPanel("sources")
+        });
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : "Failed to create session");
+      }
+    },
+    [pushToast, refreshSessions, sessionTitle, setPanel, setSelectedSessionId, setStatus]
+  );
+
+  const onCreateRepoSource = useCallback(
+    async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+      event.preventDefault();
+      setStatus("Creating repo source...");
+      try {
+        await apiRequest<SourceSummary>("/sources", {
+          method: "POST",
+          body: JSON.stringify({
+            name: repoName,
+            type: "repo",
+            repoConfig: {
+              repoPath: repoPath || undefined,
+              repoUrl: repoUrl || undefined,
+              sinceMonths: Number.parseInt(repoMonths, 10) || 3,
+              committers: repoCommitters
+                .split(",")
+                .map((item) => item.trim())
+                .filter((item) => item.length > 0)
+            }
+          })
+        });
+        await refreshSources();
+        setStatus("Repo source created");
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : "Failed to create repo source");
+      }
+    },
+    [refreshSources, repoCommitters, repoMonths, repoName, repoPath, repoUrl, setStatus]
+  );
+
+  const onCreateNotionSource = useCallback(
+    async (event: FormEvent<HTMLFormElement>): Promise<void> => {
+      event.preventDefault();
+      setStatus("Creating notion source...");
+      try {
+        await apiRequest<SourceSummary>("/sources", {
+          method: "POST",
+          body: JSON.stringify({
+            name: notionName,
+            type: "notion",
+            notionConfig: {
+              pageId: notionPageId,
+              token: notionToken,
+              sinceMonths: Number.parseInt(notionMonths, 10) || 3
+            }
+          })
+        });
+        await refreshSources();
+        setStatus("Notion source created");
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : "Failed to create notion source");
+      }
+    },
+    [notionMonths, notionName, notionPageId, notionToken, refreshSources, setStatus]
+  );
 
   const onAttachSource = useCallback(
     async (sourceId: string): Promise<void> => {
@@ -604,14 +761,17 @@ export function useWorkspaceController() {
 
       setStatus("Attaching source...");
       try {
-        await apiRequest<{ ok: true }>(`/sessions/${selectedSessionId}/sources/${sourceId}`, { method: "POST", body: "{}" });
+        await apiRequest<{ ok: true }>(`/sessions/${selectedSessionId}/sources/${sourceId}`, {
+          method: "POST",
+          body: "{}"
+        });
         await refreshSessionDetails(selectedSessionId);
         setStatus("Source attached");
       } catch (error) {
         setStatus(error instanceof Error ? error.message : "Failed to attach source");
       }
     },
-    [refreshSessionDetails, selectedSessionId]
+    [refreshSessionDetails, selectedSessionId, setStatus]
   );
 
   const onDetachSource = useCallback(
@@ -629,39 +789,45 @@ export function useWorkspaceController() {
         setStatus(error instanceof Error ? error.message : "Failed to detach source");
       }
     },
-    [refreshSessionDetails, selectedSessionId]
+    [refreshSessionDetails, selectedSessionId, setStatus]
   );
 
-  const onDeleteSource = useCallback(async (sourceId: string): Promise<void> => {
-    setStatus("Deleting source...");
-    try {
-      await apiRequest<{ ok: true }>(`/sources/${sourceId}`, { method: "DELETE" });
-      await refreshSources();
-      if (selectedSessionId) {
-        await refreshSessionDetails(selectedSessionId);
+  const onDeleteSource = useCallback(
+    async (sourceId: string): Promise<void> => {
+      setStatus("Deleting source...");
+      try {
+        await apiRequest<{ ok: true }>(`/sources/${sourceId}`, { method: "DELETE" });
+        await refreshSources();
+        if (selectedSessionId) {
+          await refreshSessionDetails(selectedSessionId);
+        }
+        setStatus("Source deleted");
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : "Failed to delete source");
       }
-      setStatus("Source deleted");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Failed to delete source");
-    }
-  }, [refreshSessionDetails, refreshSources, selectedSessionId]);
+    },
+    [refreshSessionDetails, refreshSources, selectedSessionId, setStatus]
+  );
 
-  const onSyncSource = useCallback(async (sourceId: string): Promise<void> => {
-    if (!selectedSessionId) {
-      setStatus("Select a session first");
-      return;
-    }
-    setStatus("Syncing source...");
-    try {
-      const result = await apiRequest<{ ingested: number }>(`/sessions/${selectedSessionId}/sources/${sourceId}/sync`, {
-        method: "POST",
-        body: "{}"
-      });
-      setStatus(`Sync complete — ${result.ingested} items ingested`);
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Failed to sync source");
-    }
-  }, [selectedSessionId]);
+  const onSyncSource = useCallback(
+    async (sourceId: string): Promise<void> => {
+      if (!selectedSessionId) {
+        setStatus("Select a session first");
+        return;
+      }
+      setStatus("Syncing source...");
+      try {
+        const result = await apiRequest<{ ingested: number }>(`/sessions/${selectedSessionId}/sources/${sourceId}/sync`, {
+          method: "POST",
+          body: "{}"
+        });
+        setStatus(`Sync complete — ${result.ingested} items ingested`);
+      } catch (error) {
+        setStatus(error instanceof Error ? error.message : "Failed to sync source");
+      }
+    },
+    [selectedSessionId, setStatus]
+  );
 
   const onDeleteSession = useCallback(async (): Promise<void> => {
     if (!selectedSessionId) {
@@ -681,7 +847,16 @@ export function useWorkspaceController() {
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Failed to delete session");
     }
-  }, [refreshSessions, selectedSessionId]);
+  }, [
+    refreshSessions,
+    selectedSessionId,
+    setGeneratedPost,
+    setPosts,
+    setSelectedPostId,
+    setSelectedSessionId,
+    setSessionSources,
+    setStatus,
+  ]);
 
   const onUpdateConfig = useCallback(async (): Promise<void> => {
     if (!selectedSessionId) {
@@ -700,7 +875,7 @@ export function useWorkspaceController() {
     } catch (error) {
       setStatus(error instanceof Error ? error.message : "Failed to update session config");
     }
-  }, [format, provider, refreshSessions, selectedSessionId, tone]);
+  }, [format, provider, refreshSessions, selectedSessionId, setStatus, tone]);
 
   const isGenerationClarificationResponse = useCallback(
     (response: GeneratedPost | GenerationClarificationResponse): response is GenerationClarificationResponse => {
@@ -743,7 +918,7 @@ export function useWorkspaceController() {
         ])
       );
     },
-    [normalizeClarificationAnswers]
+    [normalizeClarificationAnswers, setClarificationAnswers]
   );
 
   const buildRetryClarificationContext = useCallback(
@@ -752,9 +927,9 @@ export function useWorkspaceController() {
         return undefined;
       }
 
-      const activeAnswers = normalizeClarificationAnswers(
-        clarificationDraftAnswers ?? clarificationAnswers
-      ).filter((a) => a.answer.trim().length > 0);
+      const activeAnswers = normalizeClarificationAnswers(clarificationDraftAnswers ?? clarificationAnswers).filter(
+        (answer) => answer.answer.trim().length > 0
+      );
 
       return {
         ...clarification.context,
@@ -783,6 +958,7 @@ export function useWorkspaceController() {
         questions: response.clarifyingQuestions ?? []
       });
       setStatus(response.message);
+      setGenerationStage("");
       pushToast(response.message, "info");
       setIsGenerating(false);
     },
@@ -791,10 +967,14 @@ export function useWorkspaceController() {
       format,
       normalizeClarificationAnswers,
       pushToast,
+      setClarification,
+      setClarificationAnswers,
       setFormat,
+      setGenerationStage,
+      setIsGenerating,
       setStatus,
       setTone,
-      tone
+      tone,
     ]
   );
 
@@ -803,13 +983,10 @@ export function useWorkspaceController() {
     setClarificationAnswers([]);
     setClarificationConversation([]);
     clearConversationForCurrentThread();
-  }, [clearConversationForCurrentThread]);
+  }, [clearConversationForCurrentThread, setClarification, setClarificationAnswers, setClarificationConversation]);
 
   const onGenerate = useCallback(
-    async (
-      skipPreflight = false,
-      clarificationContext?: GenerationClarificationContext
-    ): Promise<void> => {
+    async (skipPreflight = false, clarificationContext?: GenerationClarificationContext): Promise<void> => {
       if (!selectedSessionId) {
         setStatus("Create or select a session first");
         pushToast("Create or select a session first", "error");
@@ -831,6 +1008,7 @@ export function useWorkspaceController() {
 
       setPanel("editor");
       setIsGenerating(true);
+      setGenerationStage("");
       if (!clarificationContext) {
         setClarification(null);
         setClarificationAnswers([]);
@@ -895,13 +1073,16 @@ export function useWorkspaceController() {
 
             try {
               const payload = JSON.parse(jsonStr) as
-                | { type: "status"; message: string }
+                | { type: "status"; stage?: string; message: string }
                 | { type: "chunk"; chunk: string }
                 | { type: "complete"; post: GeneratedPost | GenerationClarificationResponse }
                 | { type: "error"; message: string };
 
               if (payload.type === "status") {
                 setStatus(payload.message);
+                if (payload.stage) {
+                  setGenerationStage(payload.stage);
+                }
               } else if (payload.type === "chunk") {
                 if (!receivedChunk) {
                   receivedChunk = true;
@@ -915,15 +1096,14 @@ export function useWorkspaceController() {
                     setPostTitleDraft(selectedSession?.title ?? "Streaming Draft");
                     setPostBodyDraft(payload.chunk);
                   }
+                } else if (generateMode === "refine") {
+                  setRefinedPostBody((current) => `${current ?? ""}${payload.chunk}`);
                 } else {
-                  if (generateMode === "refine") {
-                    setRefinedPostBody((current) => (current ?? "") + payload.chunk);
-                  } else {
-                    setPostBodyDraft((current) => current + payload.chunk);
-                  }
+                  setPostBodyDraft((current) => `${current}${payload.chunk}`);
                 }
               } else if (payload.type === "complete") {
                 completed = true;
+                setGenerationStage("");
                 const post = payload.post;
 
                 if (isGenerationClarificationResponse(post)) {
@@ -971,6 +1151,7 @@ export function useWorkspaceController() {
               } else if (payload.type === "error") {
                 completed = true;
                 setStatus(payload.message);
+                setGenerationStage(payload.message);
                 pushToast(payload.message, "error");
               }
             } catch {
@@ -984,33 +1165,49 @@ export function useWorkspaceController() {
         }
         const message = error instanceof Error ? error.message : "Failed to generate";
         setStatus(message);
+        setGenerationStage(message);
         pushToast(message, "error");
       } finally {
         streamAbortRef.current = null;
         setIsGenerating(false);
       }
-    }, [
-    activeConversationThreadKey,
-    activeRevisionId,
-    autoGenerateImages,
-    format,
-    generateAndInsertImages,
-    generateMode,
-    provider,
-    pushToast,
-    isGenerationClarificationResponse,
-    applyClarification,
-    refreshSessionDetails,
-    selectedPostId,
-    selectedSession?.title,
-    selectedSessionId,
-    setPanel,
-    tone,
-    userInstruction
-  ]);
+    },
+    [
+      activeConversationThreadKey,
+      activeRevisionId,
+      applyClarification,
+      autoGenerateImages,
+      format,
+      generateAndInsertImages,
+      generateMode,
+      isGenerationClarificationResponse,
+      provider,
+      pushToast,
+      refreshSessionDetails,
+      selectedPostId,
+      selectedSession?.title,
+      selectedSessionId,
+      setActiveRevisionId,
+      setClarification,
+      setClarificationAnswers,
+      setClarificationConversationByThread,
+      setGeneratedPost,
+      setGenerationStage,
+      setIsGenerating,
+      setPanel,
+      setPostBodyDraft,
+      setPostStatusDraft,
+      setPostTitleDraft,
+      setRefinedPostBody,
+      setSelectedPostId,
+      setStatus,
+      tone,
+      userInstruction,
+    ]
+  );
 
   const retryAfterClarification = useCallback(
-    async (clarificationDraftAnswers?: GenerationClarificationAnswer[], forceSkip: boolean = false): Promise<void> => {
+    async (clarificationDraftAnswers?: GenerationClarificationAnswer[], forceSkip = false): Promise<void> => {
       const submittedAnswers = normalizeClarificationAnswers(clarificationDraftAnswers ?? clarificationAnswers);
       if (submittedAnswers.length > 0 && !forceSkip) {
         appendConversationTurn({
@@ -1021,11 +1218,15 @@ export function useWorkspaceController() {
       }
 
       const context = buildRetryClarificationContext(submittedAnswers);
-      // If we are forcing a skip from the UI, pass true to skip the agent. 
-      // If forceSkip is false, pass false so the agent can ask follow-up questions if needed.
       await onGenerate(forceSkip, context);
     },
-    [appendConversationTurn, buildRetryClarificationContext, clarificationAnswers, normalizeClarificationAnswers, onGenerate]
+    [
+      appendConversationTurn,
+      buildRetryClarificationContext,
+      clarificationAnswers,
+      normalizeClarificationAnswers,
+      onGenerate,
+    ]
   );
 
   const onSavePost = useCallback(async (): Promise<void> => {
@@ -1045,7 +1246,10 @@ export function useWorkspaceController() {
       await loadPost(selectedSessionId, selectedPostId);
       setPanel("editor");
       setStatus("Draft saved");
-      pushToast("Draft saved", "success");
+      pushToast("Draft saved", "success", {
+        label: "에디터로",
+        onClick: () => setPanel("editor")
+      });
     } catch (error) {
       const message = error instanceof Error ? error.message : "Failed to save post";
       setStatus(message);
@@ -1060,7 +1264,9 @@ export function useWorkspaceController() {
     refreshSessionDetails,
     selectedPostId,
     selectedSessionId,
-    setPanel
+    setGeneratedPost,
+    setPanel,
+    setStatus,
   ]);
 
   const onReviewPost = useCallback(async (): Promise<void> => {
@@ -1088,27 +1294,30 @@ export function useWorkspaceController() {
     } finally {
       setIsReviewing(false);
     }
-  }, [selectedSessionId, selectedPostId, pushToast]);
+  }, [pushToast, selectedPostId, selectedSessionId, setIsReviewing, setReviewResult, setStatus]);
 
-  const onApplySuggestion = useCallback((suggestionIndex: number): void => {
-    if (!reviewResult) {
-      return;
-    }
-    const suggestion = reviewResult.suggestions[suggestionIndex];
-    if (!suggestion) {
-      return;
-    }
+  const onApplySuggestion = useCallback(
+    (suggestionIndex: number): void => {
+      if (!reviewResult) {
+        return;
+      }
+      const suggestion = reviewResult.suggestions[suggestionIndex];
+      if (!suggestion) {
+        return;
+      }
 
-    const newDraft = postBodyDraft.replace(suggestion.originalText, suggestion.suggestedText);
+      const newDraft = postBodyDraft.replace(suggestion.originalText, suggestion.suggestedText);
 
-    if (newDraft === postBodyDraft) {
-      pushToast("Could not find the exact original text. The text may have already been changed.", "error");
-      return;
-    }
+      if (newDraft === postBodyDraft) {
+        pushToast("Could not find the exact original text. The text may have already been changed.", "error");
+        return;
+      }
 
-    setPostBodyDraft(newDraft);
-    pushToast("Suggestion applied to original text", "success");
-  }, [reviewResult, postBodyDraft, pushToast]);
+      setPostBodyDraft(newDraft);
+      pushToast("Suggestion applied to original text", "success");
+    },
+    [postBodyDraft, pushToast, reviewResult, setPostBodyDraft]
+  );
 
   const onExportMarkdown = (): void => {
     if (!postBodyDraft) {
@@ -1153,7 +1362,17 @@ export function useWorkspaceController() {
         setStatus(error instanceof Error ? error.message : "Failed to load revision");
       }
     },
-    [selectedPostId, selectedSessionId, pushToast, setPanel]
+    [
+      selectedPostId,
+      selectedSessionId,
+      pushToast,
+      setActiveRevisionId,
+      setPanel,
+      setPostBodyDraft,
+      setPostStatusDraft,
+      setPostTitleDraft,
+      setStatus,
+    ]
   );
 
   const selectPost = useCallback(
@@ -1162,14 +1381,15 @@ export function useWorkspaceController() {
       setSelectedPostId(postId);
       setPanel("editor");
     },
-    [setPanel]
+    [setActiveRevisionId, setPanel, setSelectedPostId]
   );
 
-  const onFormatSourceDisplay = useCallback((source: SourceSummary): string => {
-    return formatSourceDisplayValue(source);
+  const onFormatSourceDisplay = useCallback((item: SourceSummary): string => {
+    return formatSourceDisplayValue(item);
   }, []);
 
   return {
+    agents,
     sources,
     sessions,
     selectedSessionId,
@@ -1212,6 +1432,7 @@ export function useWorkspaceController() {
     clarification,
     clarificationAnswers,
     clarificationConversation,
+    generationStage,
     navItems,
     selectedSession,
     PERIOD_OPTIONS,
