@@ -2,6 +2,7 @@ import { useEffect, useState } from "react";
 import { type GenerationPanelProps } from "./panel-types";
 import styles from "./generation-panel.module.css";
 import commonStyles from "./common-panel.module.css";
+import { apiRequest } from "../../../../lib/api-client";
 
 type SourcePreview = {
   sourceId: string;
@@ -64,15 +65,12 @@ export function GenerationPanel({
 
     setIsFetchingPreview(true);
     try {
-      const response = await fetch(
-        `${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001"}/sessions/${selectedSessionId}/sources/preview`
+      const data = await apiRequest<SourcePreview[]>(
+        `/sessions/${selectedSessionId}/sources/preview`
       );
-      if (response.ok) {
-        const data = (await response.json()) as SourcePreview[];
-        setPreviewData(data);
-      } else {
-        setPreviewData([]);
-      }
+      setPreviewData(data);
+    } catch {
+      setPreviewData([]);
     } finally {
       setIsFetchingPreview(false);
       setShowPreview(true);

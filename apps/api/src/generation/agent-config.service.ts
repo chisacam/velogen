@@ -17,7 +17,7 @@ const DEFAULT_AGENTS: AgentConfig[] = [
         name: "Claude (API)",
         provider: "claude",
         mode: "api",
-        model: "claude-3-5-sonnet-latest"
+        model: "claude-4-6-sonnet-latest"
     },
     {
         id: "codex-cli",
@@ -32,7 +32,7 @@ const DEFAULT_AGENTS: AgentConfig[] = [
         name: "Codex (API)",
         provider: "codex",
         mode: "api",
-        model: "o3-mini"
+        model: "o5-mini"
     },
     {
         id: "gemini-cli",
@@ -47,7 +47,7 @@ const DEFAULT_AGENTS: AgentConfig[] = [
         name: "Gemini (API)",
         provider: "gemini",
         mode: "api",
-        model: "gemini-2.5-flash"
+        model: "gemini-3.1-pro-preview"
     },
     {
         id: "opencode-cli",
