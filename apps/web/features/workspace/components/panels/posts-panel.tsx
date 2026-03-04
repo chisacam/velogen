@@ -23,7 +23,12 @@ export function PostsPanel({ posts, selectPost }: PostsPanelProps) {
   return (
     <div className={`workspaceBody card ${styles.postsPanelContainer}`}>
       <h3>Generated Posts</h3>
-      {posts.length === 0 ? <p>No posts yet.</p> : null}
+      {posts.length === 0 ? (
+        <div className={styles.emptyState}>
+          <p>아직 생성된 글이 없습니다.</p>
+          <p>Editor 패널에서 Generate Blog를 실행하세요.</p>
+        </div>
+      ) : null}
       {posts.length > 0 ? (
         <>
           <div className={styles.postList}>

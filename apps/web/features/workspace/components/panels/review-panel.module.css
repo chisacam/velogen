@@ -94,6 +94,62 @@
     gap: 8px;
 }
 
+.severitySection {
+    display: grid;
+    gap: 6px;
+}
+
+.severitySectionHeader {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    gap: 8px;
+    font-size: 0.78rem;
+    color: var(--muted);
+}
+
+.severityBadge {
+    display: inline-flex;
+    align-items: center;
+    justify-content: center;
+    border-radius: 999px;
+    padding: 2px 8px;
+    font-size: 0.68rem;
+    font-weight: 700;
+}
+
+.severityHigh {
+    background: #ffe3e3;
+    color: #a83838;
+}
+
+.severityMedium {
+    background: #fff2db;
+    color: #8f5f0a;
+}
+
+.severityLow {
+    background: #e5f4ea;
+    color: #256a3d;
+}
+
+.reReviewPrompt {
+    border: 1px solid #2f505924;
+    border-radius: var(--radius-md);
+    padding: 8px 10px;
+    background: #f5fafc;
+    display: flex;
+    align-items: center;
+    justify-content: space-between;
+    gap: 8px;
+}
+
+.reReviewPrompt p {
+    margin: 0;
+    font-size: 0.8rem;
+    color: var(--ink);
+}
+
 .noSuggestionsHint {
     padding: 8px;
     margin: 0;

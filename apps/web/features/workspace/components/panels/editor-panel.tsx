@@ -92,6 +92,13 @@ export function EditorPanel({
     return Diff.diffLines(postBodyDraft, refinedPostBody);
   }, [postBodyDraft, refinedPostBody]);
 
+  const metrics = useMemo(() => {
+    const wordCount = postBodyDraft.trim() ? postBodyDraft.trim().split(/\s+/).length : 0;
+    const readingMinutes = Math.ceil(wordCount / 200);
+    const headingCount = (postBodyDraft.match(/^#{1,6}\s/gm) ?? []).length;
+    return { wordCount, readingMinutes, headingCount };
+  }, [postBodyDraft]);
+
   return (
     <div className={`${commonStyles.workspaceBody} ${commonStyles.card} ${commonStyles.editorWorkspace} `}>
       <div className={commonStyles.editorMainColumn}>
@@ -113,6 +120,13 @@ export function EditorPanel({
               </div>
 
               <div className="editorActions">
+                <div className={styles.editorMetrics}>
+                  <span>{metrics.wordCount}단어</span>
+                  <span>·</span>
+                  <span>약 {metrics.readingMinutes}분</span>
+                  <span>·</span>
+                  <span>헤딩 {metrics.headingCount}개</span>
+                </div>
                 <button
                   type="button"
                   className={`secondary ${commonStyles.tinyButton} `}

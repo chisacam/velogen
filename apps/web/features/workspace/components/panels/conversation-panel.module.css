@@ -8,6 +8,21 @@
     align-content: start;
 }
 
+.progressBar {
+    width: 100%;
+    height: 6px;
+    border-radius: 999px;
+    background: #d8ebe5;
+    overflow: hidden;
+    flex-shrink: 0;
+}
+
+.progressFill {
+    height: 100%;
+    background: linear-gradient(90deg, #2d8296, #33aa7a);
+    transition: width var(--duration-fast) ease;
+}
+
 .conversationTurn {
     border-radius: var(--radius-md);
     border: 1px solid #2f505924;

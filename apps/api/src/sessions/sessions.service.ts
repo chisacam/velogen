@@ -15,6 +15,25 @@ interface SessionRow {
   updated_at: string;
 }
 
+interface SourcePreviewRow {
+  sourceId: string;
+  name: string;
+  type: string;
+}
+
+interface SourcePreviewCountRow {
+  count: number;
+}
+
+interface SourcePreviewDateRow {
+  fromDate: string | null;
+  toDate: string | null;
+}
+
+interface SourcePreviewCommitRow {
+  title: string;
+}
+
 export interface UpdatePostPayload {
   title?: string;
   body?: string;
@@ -40,10 +59,38 @@ export class SessionsService {
     return { id, title: payload.title, createdAt: now };
   }
 
-  listSessions(): Array<{ id: string; title: string; tone: string | null; format: string | null; provider: AgentProvider; updatedAt: string }> {
+  listSessions(): Array<{
+    id: string;
+    title: string;
+    tone: string | null;
+    format: string | null;
+    provider: AgentProvider;
+    updatedAt: string;
+    postCount: number;
+    lastGeneratedAt: string | null;
+  }> {
     const rows = this.databaseService.connection
-      .prepare("SELECT id, title, tone, format, provider, updated_at FROM sessions ORDER BY updated_at DESC")
-      .all() as Array<Pick<SessionRow, "id" | "title" | "tone" | "format" | "provider" | "updated_at">>;
+      .prepare(`
+        SELECT
+          s.id,
+          s.title,
+          s.tone,
+          s.format,
+          s.provider,
+          s.updated_at,
+          COUNT(p.id) as post_count,
+          MAX(p.created_at) as last_generated_at
+        FROM sessions s
+        LEFT JOIN blog_posts p ON p.session_id = s.id
+        GROUP BY s.id, s.title, s.tone, s.format, s.provider, s.updated_at
+        ORDER BY s.updated_at DESC
+      `)
+      .all() as Array<
+      Pick<SessionRow, "id" | "title" | "tone" | "format" | "provider" | "updated_at"> & {
+        post_count: number;
+        last_generated_at: string | null;
+      }
+    >;
 
     return rows.map((row) => ({
       id: row.id,
@@ -51,7 +98,9 @@ export class SessionsService {
       tone: row.tone,
       format: row.format,
       provider: row.provider,
-      updatedAt: row.updated_at
+      updatedAt: row.updated_at,
+      postCount: row.post_count,
+      lastGeneratedAt: row.last_generated_at
     }));
   }
 
@@ -93,6 +142,53 @@ export class SessionsService {
         "SELECT s.id as sourceId, s.name as name, s.type as type FROM session_sources ss JOIN sources s ON s.id = ss.source_id WHERE ss.session_id = ? ORDER BY ss.created_at DESC"
       )
       .all(sessionId) as Array<{ sourceId: string; name: string; type: string }>;
+  }
+
+  getSourcesPreview(sessionId: string): Array<{
+    sourceId: string;
+    name: string;
+    type: string;
+    itemCount: number;
+    dateRange: { from: string | null; to: string | null };
+    recentCommits: string[];
+  }> {
+    this.assertSessionExists(sessionId);
+
+    const attachedSources = this.databaseService.connection
+      .prepare(
+        "SELECT s.id as sourceId, s.name, s.type FROM session_sources ss JOIN sources s ON s.id = ss.source_id WHERE ss.session_id = ?"
+      )
+      .all(sessionId) as SourcePreviewRow[];
+
+    return attachedSources.map((source) => {
+      const countRow = this.databaseService.connection
+        .prepare("SELECT COUNT(*) as count FROM content_items WHERE source_id = ?")
+        .get(source.sourceId) as SourcePreviewCountRow;
+
+      const dateRow = this.databaseService.connection
+        .prepare("SELECT MIN(occurred_at) as fromDate, MAX(occurred_at) as toDate FROM content_items WHERE source_id = ?")
+        .get(source.sourceId) as SourcePreviewDateRow;
+
+      const recentCommits = (
+        this.databaseService.connection
+          .prepare(
+            "SELECT title FROM content_items WHERE source_id = ? AND kind = 'commit' ORDER BY occurred_at DESC LIMIT 5"
+          )
+          .all(source.sourceId) as SourcePreviewCommitRow[]
+      ).map((row) => row.title);
+
+      return {
+        sourceId: source.sourceId,
+        name: source.name,
+        type: source.type,
+        itemCount: countRow.count,
+        dateRange: {
+          from: dateRow.fromDate,
+          to: dateRow.toDate
+        },
+        recentCommits
+      };
+    });
   }
 
   async generate(
@@ -142,6 +238,7 @@ export class SessionsService {
     tone: string | undefined,
     format: string | undefined,
     onChunk: (chunk: string) => void,
+    onStatus?: (stage: string, message: string) => void,
     userInstruction?: string,
     refinePostId?: string,
     generateImage?: boolean,
@@ -170,6 +267,7 @@ export class SessionsService {
       tone,
       format,
       onChunk,
+      onStatus,
       userInstruction,
       refinePostBody,
       refinePostId,
@@ -186,20 +284,49 @@ export class SessionsService {
     return { ingested };
   }
 
-  listPosts(sessionId: string): Array<{ id: string; title: string; provider: string; createdAt: string }> {
+  listPosts(sessionId: string): Array<{
+    id: string;
+    title: string;
+    provider: string;
+    status: "draft" | "published";
+    createdAt: string;
+    updatedAt: string;
+    promptPreview?: string;
+  }> {
     this.assertSessionExists(sessionId);
-    return this.databaseService.connection
+    const rows = this.databaseService.connection
       .prepare(
-        "SELECT id, title, provider, status, created_at as createdAt, updated_at as updatedAt FROM blog_posts WHERE session_id = ? ORDER BY updated_at DESC"
+        "SELECT id, title, provider, status, created_at as createdAt, updated_at as updatedAt, prompt_preview_json as promptPreviewJson FROM blog_posts WHERE session_id = ? ORDER BY updated_at DESC"
       )
-      .all(sessionId) as Array<{ id: string; title: string; provider: string; status: string; createdAt: string; updatedAt: string }>;
+      .all(sessionId) as Array<{
+      id: string;
+      title: string;
+      provider: string;
+      status: "draft" | "published";
+      createdAt: string;
+      updatedAt: string;
+      promptPreviewJson: string | null;
+    }>;
+
+    return rows.map((row) => {
+      const promptPreview = this.parsePromptPreview(row.promptPreviewJson);
+      return {
+        id: row.id,
+        title: row.title,
+        provider: row.provider,
+        status: row.status,
+        createdAt: row.createdAt,
+        updatedAt: row.updatedAt,
+        ...(promptPreview ? { promptPreview } : {})
+      };
+    });
   }
 
   getPost(sessionId: string, postId: string) {
     this.assertSessionExists(sessionId);
     const row = this.databaseService.connection
       .prepare(
-        "SELECT id, title, body, provider, status, created_at as createdAt, updated_at as updatedAt, generation_meta_json as generationMetaJson, review_result_json as reviewResultJson FROM blog_posts WHERE session_id = ? AND id = ?"
+        "SELECT id, title, body, provider, status, created_at as createdAt, updated_at as updatedAt, generation_meta_json as generationMetaJson, review_result_json as reviewResultJson, prompt_preview_json as promptPreviewJson FROM blog_posts WHERE session_id = ? AND id = ?"
       )
       .get(sessionId, postId) as
       | {
@@ -212,6 +339,7 @@ export class SessionsService {
         updatedAt: string;
         generationMetaJson: string | null;
         reviewResultJson: string | null;
+        promptPreviewJson: string | null;
       }
       | undefined;
 
@@ -219,7 +347,8 @@ export class SessionsService {
       throw new NotFoundException(`Post not found: ${postId}`);
     }
 
-    const { generationMetaJson, reviewResultJson, ...rest } = row;
+    const { generationMetaJson, reviewResultJson, promptPreviewJson, ...rest } = row;
+    const promptPreview = this.parsePromptPreview(promptPreviewJson);
     return {
       ...rest,
       generationMeta: generationMetaJson
@@ -227,7 +356,8 @@ export class SessionsService {
         : undefined,
       reviewResult: reviewResultJson
         ? (JSON.parse(reviewResultJson) as Record<string, unknown>)
-        : undefined
+        : undefined,
+      promptPreview
     };
   }
 
@@ -307,6 +437,19 @@ export class SessionsService {
       .prepare("DELETE FROM sessions WHERE id = ?")
       .run(sessionId);
     return { ok: true };
+  }
+
+  private parsePromptPreview(raw: string | null): string | undefined {
+    if (!raw) {
+      return undefined;
+    }
+
+    try {
+      const parsed: unknown = JSON.parse(raw);
+      return typeof parsed === "string" ? parsed : undefined;
+    } catch {
+      return undefined;
+    }
   }
 
   private assertSessionExists(sessionId: string): void {

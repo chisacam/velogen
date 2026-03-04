@@ -231,6 +231,44 @@
     display: none;
 }
 
+.sidePromptPreviewWrap {
+    margin-top: 6px;
+}
+
+.promptDialog {
+    border: 1px solid #c9d8e0;
+    border-radius: 8px;
+    padding: 0;
+    width: min(90vw, 700px);
+    max-height: 80vh;
+    overflow: hidden;
+}
+
+.promptDialogHeader {
+    display: flex;
+    justify-content: space-between;
+    align-items: center;
+    padding: 12px 16px;
+    border-bottom: 1px solid #e1e8ec;
+}
+
+.promptDialogHeader h3 {
+    margin: 0;
+    font-size: 0.9rem;
+}
+
+.promptPreviewContent {
+    padding: 16px;
+    overflow: auto;
+    max-height: calc(80vh - 60px);
+    font-size: 0.78rem;
+    line-height: 1.5;
+    white-space: pre-wrap;
+    word-break: break-all;
+    background: #f8fafb;
+    margin: 0;
+}
+
 .sideRevisionList {
     list-style: none;
     margin: 0;

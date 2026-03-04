@@ -1,7 +1,21 @@
+import { useEffect, useState } from "react";
 import { type GenerationPanelProps } from "./panel-types";
 import styles from "./generation-panel.module.css";
 import commonStyles from "./common-panel.module.css";
-import panelStyles from "./conversation-panel.module.css";
+
+type SourcePreview = {
+  sourceId: string;
+  name: string;
+  type: string;
+  itemCount: number;
+  dateRange: { from: string | null; to: string | null };
+  recentCommits: string[];
+};
+
+const STAGE_LABELS: Record<string, string> = {
+  context_ready: "소스 로딩 완료",
+  generating: "에이전트 실행 중..."
+};
 
 export function GenerationPanel({
   genPanelOpen,
@@ -25,8 +39,46 @@ export function GenerationPanel({
   tone,
   setTone,
   format,
-  setFormat
+  setFormat,
+  generationStage,
+  selectedSessionId
 }: GenerationPanelProps) {
+  const [showPreview, setShowPreview] = useState(false);
+  const [previewData, setPreviewData] = useState<SourcePreview[]>([]);
+  const [isFetchingPreview, setIsFetchingPreview] = useState(false);
+
+  useEffect(() => {
+    setShowPreview(false);
+    setPreviewData([]);
+  }, [selectedSessionId]);
+
+  const handleTogglePreview = async (): Promise<void> => {
+    if (!selectedSessionId) {
+      return;
+    }
+
+    if (showPreview) {
+      setShowPreview(false);
+      return;
+    }
+
+    setIsFetchingPreview(true);
+    try {
+      const response = await fetch(
+        `${process.env.NEXT_PUBLIC_API_URL ?? "http://localhost:3001"}/sessions/${selectedSessionId}/sources/preview`
+      );
+      if (response.ok) {
+        const data = (await response.json()) as SourcePreview[];
+        setPreviewData(data);
+      } else {
+        setPreviewData([]);
+      }
+    } finally {
+      setIsFetchingPreview(false);
+      setShowPreview(true);
+    }
+  };
+
   return (
     <section className={`${commonStyles.collapsiblePanel} ${!genPanelOpen ? commonStyles.collapsed : ""}`} aria-live="polite">
       <div className={commonStyles.panelHeaderRow}>
@@ -144,11 +196,49 @@ export function GenerationPanel({
             </label>
           </div>
 
+          {selectedSessionId ? (
+            <div className={styles.sourcePreviewSection}>
+              <button
+                type="button"
+                className={`secondary ${commonStyles.tinyButton}`}
+                onClick={() => void handleTogglePreview()}
+                disabled={isFetchingPreview}
+              >
+                {isFetchingPreview ? "로딩 중..." : showPreview ? "▲ 미리보기 닫기" : "▼ 소스 미리보기"}
+              </button>
+              {showPreview && previewData.length > 0 ? (
+                <div className={styles.sourcePreviewList}>
+                  {previewData.map((sourceItem) => (
+                    <div key={sourceItem.sourceId} className={styles.sourcePreviewItem}>
+                      <div className={styles.sourcePreviewMeta}>
+                        <strong>{sourceItem.name}</strong>
+                        <span className={styles.sourcePreviewType}>{sourceItem.type}</span>
+                        <span>{sourceItem.itemCount}개 항목</span>
+                        {sourceItem.dateRange.from ? (
+                          <span>
+                            {sourceItem.dateRange.from.slice(0, 10)} ~ {sourceItem.dateRange.to?.slice(0, 10) ?? "현재"}
+                          </span>
+                        ) : null}
+                      </div>
+                      {sourceItem.recentCommits.length > 0 ? (
+                        <ul className={styles.sourcePreviewCommits}>
+                          {sourceItem.recentCommits.map((commitTitle, index) => (
+                            <li key={`${sourceItem.sourceId}-commit-${index}`}>{commitTitle}</li>
+                          ))}
+                        </ul>
+                      ) : null}
+                    </div>
+                  ))}
+                </div>
+              ) : null}
+            </div>
+          ) : null}
+
           <div className={styles.genPanelActions}>
             <button type="button" className={`primary ${commonStyles.tinyButton} ${styles.genButtonFlex}`} onClick={() => void onGenerate()} disabled={isGenerating}>
               {isGenerating ? (
                 <span className={styles.btnSpinner}>
-                  Generating
+                  {generationStage ? (STAGE_LABELS[generationStage] ?? generationStage) : "Generating"}
                   <span className={styles.spinnerDots}>
                     <span />
                     <span />

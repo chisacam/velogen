@@ -210,6 +210,52 @@
     padding: 0 18px 16px;
 }
 
+.sourcePreviewSection {
+    padding: 8px 12px;
+    border-top: 1px solid #eef2f5;
+}
+
+.sourcePreviewList {
+    margin-top: 8px;
+    display: grid;
+    gap: 8px;
+}
+
+.sourcePreviewItem {
+    padding: 8px;
+    border: 1px solid #e1e8ec;
+    border-radius: 6px;
+    background: #f8fbfc;
+    font-size: 0.82rem;
+}
+
+.sourcePreviewMeta {
+    display: flex;
+    flex-wrap: wrap;
+    gap: 6px;
+    align-items: center;
+    color: var(--muted);
+}
+
+.sourcePreviewMeta strong {
+    color: var(--text);
+}
+
+.sourcePreviewType {
+    background: #e3f0f5;
+    padding: 1px 6px;
+    border-radius: 999px;
+    font-size: 0.75rem;
+}
+
+.sourcePreviewCommits {
+    margin: 4px 0 0;
+    padding-left: 16px;
+    font-size: 0.78rem;
+    color: var(--muted);
+    list-style: disc;
+}
+
 /* ── Mode Toggle ── */
 
 .instructionBar {

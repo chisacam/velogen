@@ -38,6 +38,10 @@ export function GenerationConversationPanel({
   const [isOpen, setIsOpen] = useState<boolean>(Boolean(clarification));
   const [draftAnswers, setDraftAnswers] = useState<Record<string, string>>({});
   const composingByQuestionIdRef = useRef<Record<string, boolean>>({});
+  const clarificationContext = clarification?.context;
+  const progressPercent = clarificationContext && clarificationContext.maxTurns > 0
+    ? Math.max(0, Math.min(100, Math.round((clarificationContext.turn / clarificationContext.maxTurns) * 100)))
+    : 0;
 
   useEffect(() => {
     if (clarification) {
@@ -127,13 +131,23 @@ export function GenerationConversationPanel({
           aria-expanded={isOpen}
         >
           <span>Conversation</span>
-          <span className={commonStyles.panelMeta}>{clarificationConversation.length} turns</span>
+          <span className={commonStyles.panelMeta}>
+            {clarificationContext
+              ? `${clarificationContext.turn} / ${clarificationContext.maxTurns} 턴`
+              : `${clarificationConversation.length} turns`}
+          </span>
         </button>
 
         <button type="button" className={`secondary ${commonStyles.tinyButton}`} onClick={() => { setDraftAnswers({}); onClearClarification(); }}>
           대화 초기화
         </button>
       </div>
+
+      {clarificationContext ? (
+        <div className={styles.progressBar}>
+          <div className={styles.progressFill} style={{ width: `${progressPercent}%` }} />
+        </div>
+      ) : null}
 
       {isOpen ? (
         <>
@@ -180,8 +194,8 @@ export function GenerationConversationPanel({
               {(clarification.clarifyingQuestions?.length ?? 0) > 0 ? (
                 <div className={styles.conversationQuestionFields}>
                   {clarification.clarifyingQuestions?.map((question) => (
-                    <label key={question.id} className="clarificationFieldWrap">
-                      <span className="clarificationLabel">{question.question}</span>
+                    <label key={question.id} className="clarificationFieldWrap" title={question.rationale ?? undefined}>
+                      <span className="clarificationLabel" title={question.rationale ?? undefined}>{question.question}</span>
                       <textarea
                         className="clarificationTextarea"
                         value={getDraftAnswer(question.id)}

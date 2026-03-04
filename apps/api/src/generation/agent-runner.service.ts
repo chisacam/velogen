@@ -2,83 +2,117 @@ import { Injectable, Logger } from "@nestjs/common";
 import spawn from "cross-spawn";
 import { homedir } from "node:os";
 import type { AgentProvider } from "@velogen/shared";
+import { AgentConfigService } from "./agent-config.service";
+import { AgentApiService } from "./agent-api.service";
+
+export type AgentRunTaskType = "generation" | "clarification" | "review" | "router";
+
+interface AgentRunOptions {
+  taskType?: AgentRunTaskType;
+}
 
 /**
  * 각 AI 에이전트 CLI와 통신하는 서비스.
- *
- * 프롬프트는 공통적으로 stdin으로 전달됩니다.
- * CLI 도구들은 환경변수가 아닌 stdin/인자(arg)를 통해 프롬프트를 받기 때문입니다.
- *
- * ## 환경변수 설정 (.env 참조)
- *
- * ### Claude (Anthropic Claude Code CLI)
- * - `CLAUDE_COMMAND`  명령어 경로 (기본: `claude`)
- * - `CLAUDE_MODEL`    모델 이름 (예: `claude-opus-4-5`, 기본: Claude 기본값)
- * - Claude의 MCP 서버 설정은 `~/.claude/claude_desktop_config.json` 또는
- *   프로젝트 루트의 `.mcp.json`에 작성하면 자동으로 적용됩니다.
- *
- * ### Codex (OpenAI Codex CLI)
- * - `CODEX_COMMAND`   명령어 경로 (기본: `codex`)
- * - `CODEX_MODEL`     모델 이름 (예: `o4-mini`, 기본: Codex 기본값)
- *
- * ### Opencode
- * - `OPENCODE_COMMAND` 명령어 경로 (기본: `opencode`)
- * - `OPENCODE_MODEL`   모델 이름 (예: `anthropic/claude-sonnet-4-5`)
+ * configuration(agents.json)에 따라 CLI 또는 API 호출로 라우팅합니다.
  */
 @Injectable()
 export class AgentRunnerService {
   private readonly logger = new Logger(AgentRunnerService.name);
 
-  /** 프롬프트를 지정된 프로바이더 CLI에 전달하고 결과를 반환합니다. */
-  async run(prompt: string, provider: Exclude<AgentProvider, "mock">): Promise<string> {
-    const { command, args, stdinInput, model } = this.resolveCommand(provider, prompt);
+  constructor(
+    private readonly agentConfigService: AgentConfigService,
+    private readonly agentApiService: AgentApiService
+  ) { }
 
-    this.logger.log(`[${provider}] Running: ${command}${model ? ` (model: ${model})` : ""}`);
+  /** 프롬프트를 지정된 프로바이더에 전달하고 결과를 반환합니다. */
+  async run(
+    prompt: string,
+    providerId: Exclude<AgentProvider, "mock">,
+    options?: AgentRunOptions
+  ): Promise<string> {
+    const agent = this.agentConfigService.getAgent(providerId);
+    const taskType = options?.taskType ?? "unspecified";
+
+    if (!agent) {
+      this.logger.warn(
+        `Agent configuration not found for: ${providerId} (taskType: ${taskType}), falling back to mock`
+      );
+      return this.fallback(prompt, providerId);
+    }
+
+    this.logger.log(`[${providerId}] Running agent (mode: ${agent.mode}, taskType: ${taskType})`);
 
     try {
-      const output = await this.spawnWithStdin(command, args, stdinInput);
-
-      if (output.length === 0) {
-        this.logger.warn(`[${provider}] Empty output, falling back to mock`);
-        return this.fallback(prompt, provider);
+      let output = "";
+      if (agent.mode === "api") {
+        output = await this.agentApiService.run(prompt, agent);
+      } else {
+        const { command, args, stdinInput } = this.resolveCliOptions(agent, prompt);
+        this.logger.log(
+          `[${providerId}] Running CLI: ${command} (taskType: ${taskType})`
+        );
+        output = await this.spawnWithStdin(command, args, stdinInput);
       }
 
+      if (!output || output.length === 0) {
+        this.logger.warn(`[${providerId}] Empty output (taskType: ${taskType}), falling back to mock`);
+        return this.fallback(prompt, providerId);
+      }
       return output;
     } catch (error) {
       this.logger.warn(
-        `[${provider}] Failed — ${error instanceof Error ? error.message : String(error)}`
+        `[${providerId}] Failed (taskType: ${taskType}) — ${error instanceof Error ? error.message : String(error)}`
       );
-      return this.fallback(prompt, provider);
+      return this.fallback(prompt, providerId);
     }
   }
 
   async runStream(
     prompt: string,
-    provider: Exclude<AgentProvider, "mock">,
-    onChunk: (chunk: string) => void
+    providerId: Exclude<AgentProvider, "mock">,
+    onChunk: (chunk: string) => void,
+    options?: AgentRunOptions
   ): Promise<string> {
-    const { command, args, stdinInput, model } = this.resolveCommand(provider, prompt);
+    const agent = this.agentConfigService.getAgent(providerId);
+    const taskType = options?.taskType ?? "unspecified";
 
-    this.logger.log(`[${provider}] Running(stream): ${command}${model ? ` (model: ${model})` : ""}`);
+    if (!agent) {
+      this.logger.warn(
+        `Agent configuration not found for: ${providerId} (taskType: ${taskType}), falling back to mock`
+      );
+      const fallbackMsg = this.fallback(prompt, providerId);
+      onChunk(fallbackMsg);
+      return fallbackMsg;
+    }
+
+    this.logger.log(`[${providerId}] Running agent stream (mode: ${agent.mode}, taskType: ${taskType})`);
 
     try {
-      const output = await this.spawnWithStdin(command, args, stdinInput, onChunk);
-
-      if (output.length === 0) {
-        this.logger.warn(`[${provider}] Empty output, falling back to mock`);
-        const fallback = this.fallback(prompt, provider);
-        onChunk(fallback);
-        return fallback;
+      let output = "";
+      if (agent.mode === "api") {
+        output = await this.agentApiService.runStream(prompt, agent, onChunk);
+      } else {
+        const { command, args, stdinInput } = this.resolveCliOptions(agent, prompt);
+        this.logger.log(
+          `[${providerId}] Running CLI stream: ${command} (taskType: ${taskType})`
+        );
+        output = await this.spawnWithStdin(command, args, stdinInput, onChunk);
       }
 
+      if (!output || output.length === 0) {
+        this.logger.warn(`[${providerId}] Empty output (taskType: ${taskType}), falling back to mock`);
+        const fallbackMsg = this.fallback(prompt, providerId);
+        onChunk(fallbackMsg);
+        return fallbackMsg;
+      }
       return output;
     } catch (error) {
       this.logger.warn(
-        `[${provider}] Stream failed — ${error instanceof Error ? error.message : String(error)}`
+        `[${providerId}] Stream failed (taskType: ${taskType}) — ${error instanceof Error ? error.message : String(error)}`
       );
-      const fallback = this.fallback(prompt, provider);
-      onChunk(fallback);
-      return fallback;
+      const fallbackMsg = this.fallback(prompt, providerId);
+      onChunk(fallbackMsg);
+      return fallbackMsg;
     }
   }
 
@@ -86,76 +120,27 @@ export class AgentRunnerService {
   // Private helpers
   // ---------------------------------------------------------------------------
 
-  /**
-   * 각 프로바이더에 맞는 CLI 명령어, 인자, stdin 입력을 반환합니다.
-   *
-   * 공통 규칙: 프롬프트는 stdin으로 전달합니다.
-   * 예외:
-   * - gemini: `--prompt <text>` 형태로 인자에 직접 포함해야 합니다.
-   *   `gemini --prompt` 만 실행하면 "Not enough arguments following: prompt" 에러 발생.
-   */
-  private resolveCommand(
-    provider: Exclude<AgentProvider, "mock">,
+  private resolveCliOptions(
+    config: { command?: string; args?: string[]; provider: string },
     prompt: string
-  ): {
-    command: string;
-    args: string[];
-    stdinInput: string;
-    model: string | undefined;
-  } {
-    switch (provider) {
-      case "claude": {
-        /**
-         * Claude Code CLI 비대화형 모드.
-         * `--print` 플래그로 응답만 출력하고 종료합니다.
-         * MCP 서버는 `~/.claude/claude_desktop_config.json` 또는 프로젝트의
-         * `.mcp.json`에 설정하면 claude가 자동으로 읽습니다.
-         */
-        const command = process.env.CLAUDE_COMMAND ?? "claude";
-        const args = ["--print", "--skip-git-repo-check"];
-        const model = process.env.CLAUDE_MODEL;
-        if (model) args.push("--model", model);
-        return { command, args, stdinInput: prompt, model };
-      }
+  ): { command: string; args: string[]; stdinInput: string } {
+    let command = config.command;
+    const args = config.args ? [...config.args] : [];
+    let stdinInput = prompt;
 
-      case "codex": {
-        /**
-         * OpenAI Codex CLI 비대화형 모드.
-         * `--approval-mode full-auto` 로 사람의 승인 없이 자동 실행합니다.
-         */
-        const command = process.env.CODEX_COMMAND ?? "codex";
-        const args = ["exec", "--full-auto", "--skip-git-repo-check"];
-        const model = process.env.CODEX_MODEL;
-        if (model) args.push("--model", model);
-        return { command, args, stdinInput: prompt, model };
-      }
-
-      case "opencode": {
-        /**
-         * Opencode CLI.
-         * `run` 서브커맨드로 단일 프롬프트를 실행합니다.
-         */
-        const command = process.env.OPENCODE_COMMAND ?? "opencode";
-        const args = ["run"];
-        const model = process.env.OPENCODE_MODEL;
-        if (model) args.push("--model", model);
-        return { command, args, stdinInput: prompt, model };
-      }
-
-      case "gemini": {
-        /**
-         * Gemini CLI 비대화형 모드.
-         * `--prompt <text>` 형태로 반드시 인자에 직접 포함해야 합니다.
-         * stdin만 보내면 "Not enough arguments following: prompt" 에러 발생.
-         * stdin은 사용하지 않으므로 빈 문자열로 둡니다.
-         */
-        const command = process.env.GEMINI_COMMAND ?? "gemini";
-        const args: string[] = ["--prompt", prompt];
-        const model = process.env.GEMINI_MODEL;
-        if (model) args.push("--model", model);
-        return { command, args, stdinInput: "", model };
-      }
+    if (!command) {
+      command = config.provider;
     }
+
+    if (config.provider === "gemini") {
+      // Gemini expects prompt as argument
+      if (!args.includes("--prompt")) {
+        args.push("--prompt", prompt);
+      }
+      stdinInput = "";
+    }
+
+    return { command, args, stdinInput };
   }
 
   /**
@@ -191,7 +176,7 @@ export class AgentRunnerService {
       const timer = setTimeout(() => {
         child.kill();
         settle(() => reject(new Error("Agent process timed out (5 min)")));
-      }, 300_000);
+      }, 600_000);
 
       child.stdout!.on("data", (chunk: Buffer) => {
         const text = chunk.toString("utf8");

@@ -12,6 +12,10 @@ import { SessionsController } from "./sessions/sessions.controller";
 import { PostsController } from "./sessions/posts.controller";
 import { GenerationController } from "./generation/generation.controller";
 import { ImagesController } from "./generation/images.controller";
+import { AgentsController } from "./generation/agents.controller";
+import { AgentConfigService } from "./generation/agent-config.service";
+import { AgentApiService } from "./generation/agent-api.service";
+import { RuleRouterService } from "./generation/rule-router.service";
 
 @Module({
   imports: [ConfigModule.forRoot({ isGlobal: true })],
@@ -20,7 +24,8 @@ import { ImagesController } from "./generation/images.controller";
     SessionsController,
     PostsController,
     GenerationController,
-    ImagesController
+    ImagesController,
+    AgentsController
   ],
   providers: [
     DatabaseService,
@@ -29,6 +34,9 @@ import { ImagesController } from "./generation/images.controller";
     ContentIngestionService,
     GenerationService,
     AgentRunnerService,
+    AgentConfigService,
+    AgentApiService,
+    RuleRouterService,
     ImageGenService
   ]
 })

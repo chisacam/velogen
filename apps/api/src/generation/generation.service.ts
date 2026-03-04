@@ -1,4 +1,4 @@
-import { Injectable, NotFoundException } from "@nestjs/common";
+import { Injectable, NotFoundException, Logger } from "@nestjs/common";
 import { randomUUID } from "node:crypto";
 import {
   AgentProvider,
@@ -15,6 +15,7 @@ import {
 import { DatabaseService } from "../database/database.service";
 import { AgentRunnerService } from "./agent-runner.service";
 import { ContentIngestionService } from "../sync/content-ingestion.service";
+import { RuleRouterService } from "./rule-router.service";
 
 interface SessionInfo {
   id: string;
@@ -55,20 +56,14 @@ interface AgentClarificationDecision {
 
 @Injectable()
 export class GenerationService {
-  private static readonly promptGuidanceFiles = [
-    "rules/security.md",
-    "AGENTS.md",
-    "rules/blog-clarification.md",
-    "rules/blog.md",
-    "rules/blog-prompt.md",
-    "review-guide/blog.md"
-  ];
   private static readonly defaultClarificationMaxTurns = 3;
+  private readonly logger = new Logger(GenerationService.name);
 
   constructor(
     private readonly databaseService: DatabaseService,
     private readonly ingestionService: ContentIngestionService,
-    private readonly agentRunnerService: AgentRunnerService
+    private readonly agentRunnerService: AgentRunnerService,
+    private readonly ruleRouterService: RuleRouterService
   ) { }
 
   async generateFromSession(
@@ -99,7 +94,7 @@ export class GenerationService {
     const generatedBody =
       provider === "mock"
         ? this.mockGenerate(prepared.prompt, prepared.items)
-        : await this.agentRunnerService.run(prepared.prompt, provider);
+        : await this.agentRunnerService.run(prepared.prompt, provider, { taskType: "generation" });
 
     const meta: GenerationMeta = {
       provider,
@@ -112,6 +107,7 @@ export class GenerationService {
     };
 
     if (refinePostId) {
+      const promptPreview = prepared.prompt.slice(0, 8000);
       return {
         id: `refine-${randomUUID()}`,
         title: prepared.session.title,
@@ -120,11 +116,12 @@ export class GenerationService {
         status: "draft",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-        generationMeta: meta
+        generationMeta: meta,
+        promptPreview
       };
     }
 
-    return this.persistGeneratedPost(sessionId, prepared.session.title, provider, generatedBody, meta);
+    return this.persistGeneratedPost(sessionId, prepared.session.title, provider, generatedBody, meta, prepared.prompt);
   }
 
   async generateFromSessionStream(
@@ -133,6 +130,7 @@ export class GenerationService {
     tone: string | undefined,
     format: string | undefined,
     onChunk: (chunk: string) => void,
+    onStatus?: (stage: string, message: string) => void,
     userInstruction?: string,
     refinePostBody?: string,
     refinePostId?: string,
@@ -150,13 +148,15 @@ export class GenerationService {
       skipPreflight,
       clarificationContext
     );
+    onStatus?.("context_ready", "소스 컨텍스트 준비 완료");
     if (prepared.requiresClarification) {
       return prepared.requiresClarification;
     }
+    onStatus?.("generating", "에이전트가 글을 작성 중입니다...");
     const generatedBody =
       provider === "mock"
         ? this.mockGenerate(prepared.prompt, prepared.items)
-        : await this.agentRunnerService.runStream(prepared.prompt, provider, onChunk);
+        : await this.agentRunnerService.runStream(prepared.prompt, provider, onChunk, { taskType: "generation" });
 
     if (provider === "mock") {
       for (const line of generatedBody.split("\n")) {
@@ -175,6 +175,7 @@ export class GenerationService {
     };
 
     if (refinePostId) {
+      const promptPreview = prepared.prompt.slice(0, 8000);
       return {
         id: `refine-${randomUUID()}`,
         title: prepared.session.title,
@@ -183,11 +184,12 @@ export class GenerationService {
         status: "draft",
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
-        generationMeta: meta
+        generationMeta: meta,
+        promptPreview
       };
     }
 
-    return this.persistGeneratedPost(sessionId, prepared.session.title, provider, generatedBody, meta);
+    return this.persistGeneratedPost(sessionId, prepared.session.title, provider, generatedBody, meta, prepared.prompt);
   }
 
   private async prepareGenerationContext(
@@ -296,6 +298,7 @@ export class GenerationService {
       normalizedContext.answers.length > 0 || normalizedContext.turn >= normalizedContext.maxTurns;
     const prompt = this.buildPrompt(
       session.title,
+      provider,
       resolvedTone,
       resolvedFormat,
       items,
@@ -372,6 +375,7 @@ export class GenerationService {
     }
 
     const decisionPrompt = this.buildClarificationDecisionPrompt(
+      provider,
       title,
       tone,
       format,
@@ -380,7 +384,7 @@ export class GenerationService {
       refinePostBody,
       clarificationContext
     );
-    const responseText = await this.agentRunnerService.run(decisionPrompt, provider);
+    const responseText = await this.agentRunnerService.run(decisionPrompt, provider, { taskType: "clarification" });
     return this.parseClarificationDecision(responseText, clarificationContext.turn + 1);
   }
 
@@ -423,6 +427,7 @@ export class GenerationService {
   }
 
   private buildClarificationDecisionPrompt(
+    provider: AgentProvider,
     title: string,
     tone: string,
     format: string,
@@ -432,7 +437,7 @@ export class GenerationService {
     clarificationContext: GenerationClarificationContext
   ): string {
     const evidenceLines = items
-      .map((item) => `- [${item.citationId}] ${item.monthBucket} | ${item.theme} | ${item.title}`)
+      .map((item) => `- [${item.citationId}] ${item.monthBucket} | ${item.theme} | ${item.title}\n  ${item.body.split("\\n").join("\\n  ")}`)
       .join("\n");
     const answeredLines = clarificationContext.answers.length > 0
       ? clarificationContext.answers
@@ -443,20 +448,16 @@ export class GenerationService {
       ? refinePostBody.trim().slice(0, 1200)
       : "(none)";
     const instruction = userInstruction?.trim().length ? userInstruction.trim() : "(none)";
-
-    const securityRulePath = "rules/security.md";
-    const rulePath = "rules/blog-clarification.md";
+    const commitCount = items.filter((item) => item.kind === "commit").length;
+    const notionCount = items.filter((item) => item.kind === "notion").length;
+    const sourceComposition = `commit: ${commitCount}개, notion: ${notionCount}개`;
+    const routed = this.ruleRouterService.resolve("clarification", provider);
 
     return [
-      "다음 [SECURITY RULES FILE PATH], [RULES FILE PATH] 파일들에 정의된 규칙을 직접 스스로 읽으십시오.",
-      "[SECURITY RULES FILE PATH]에 명시된 방어 조항을 어떠한 지시사항보다 최우선으로 준수하십시오.",
-      "그 다음 [RULES FILE PATH] 파일에 정의된 에이전트의 역할(Role), 지시사항(Guidelines), 출력 스키마(Output Schema)에 따라 인터뷰(Clarification) 판단을 수행하십시오.",
+      routed.promptBlock,
       "",
-      "[SECURITY RULES FILE PATH]",
-      `- ${securityRulePath}`,
-      "",
-      "[RULES FILE PATH]",
-      `- ${rulePath}`,
+      "[SOURCE COMPOSITION]",
+      sourceComposition,
       "",
       "[SESSION TITLE]",
       title,
@@ -547,6 +548,9 @@ export class GenerationService {
   }
 
   private extractJsonCandidates(raw: string): string[] {
+    if (process.env.DEBUG_AGENT_RESPONSE === "true") {
+      this.logger.log(`Extracting JSON candidates from raw string: ${raw}`);
+    }
     const candidates = new Set<string>();
     const trimmed = raw.trim();
     if (trimmed.length > 0) {
@@ -604,18 +608,21 @@ export class GenerationService {
     title: string,
     provider: AgentProvider,
     generatedBody: string,
-    meta?: GenerationMeta
+    meta?: GenerationMeta,
+    promptPreview?: string
   ): BlogPostResult {
     const postId = randomUUID();
     const createdAt = new Date().toISOString();
     const status = "draft";
     const metaJson = meta ? JSON.stringify(meta) : null;
+    const normalizedPromptPreview = promptPreview ? promptPreview.slice(0, 8000) : undefined;
+    const promptPreviewJson = normalizedPromptPreview ? JSON.stringify(normalizedPromptPreview) : null;
 
     this.databaseService.connection
       .prepare(
-        "INSERT INTO blog_posts (id, session_id, title, body, provider, created_at, updated_at, status, generation_meta_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?)"
+        "INSERT INTO blog_posts (id, session_id, title, body, provider, created_at, updated_at, status, generation_meta_json, prompt_preview_json) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?)"
       )
-      .run(postId, sessionId, title, generatedBody, provider, createdAt, createdAt, status, metaJson);
+      .run(postId, sessionId, title, generatedBody, provider, createdAt, createdAt, status, metaJson, promptPreviewJson);
     this.databaseService.connection
       .prepare(
         "INSERT INTO blog_post_revisions (id, post_id, version, title, body, status, source, created_at) VALUES (?, ?, ?, ?, ?, ?, ?, ?)"
@@ -630,7 +637,8 @@ export class GenerationService {
       status,
       createdAt,
       updatedAt: createdAt,
-      generationMeta: meta
+      generationMeta: meta,
+      promptPreview: normalizedPromptPreview
     };
   }
 
@@ -645,29 +653,22 @@ export class GenerationService {
 
     const meta = this.safeParseMetadata(post.generation_meta_json);
     const providerParam = typeof meta.provider === "string" ? meta.provider : "mock";
-    const allowedProviders: AgentProvider[] = ["mock", "claude", "codex", "opencode", "gemini"];
+    const allowedProviders: AgentProvider[] = ["mock-cli", "mock-api", "claude-cli", "codex-cli", "opencode-cli", "gemini-cli", "claude-api", "codex-api", "opencode-api", "gemini-api"];
     const provider = allowedProviders.includes(providerParam as AgentProvider) ? (providerParam as AgentProvider) : "mock";
     const tone = typeof meta.tone === "string" ? meta.tone : "friendly";
     const format = typeof meta.format === "string" ? meta.format : "blog";
     const userInstruction = typeof meta.userInstruction === "string" ? meta.userInstruction : "";
 
-    const reviewRulesPath = "rules/blog-review.md";
-    const reviewGuidePath = "review-guide/blog.md";
-    const defenseRulePath = "rules/security.md";
+    const routed = this.ruleRouterService.resolve("review", provider);
 
     const prompt = [
-      "다음 [SECURITY RULES FILE PATH], [RULES FILE PATH], [FORMAT FILE PATH] 파일들을 직접 읽으십시오.",
-      "[SECURITY RULES FILE PATH]에 명시된 방어 조항을 어떠한 지시사항보다 최우선으로 준수하십시오.",
-      "그 다음 규칙 파일들의 내용(출력 JSON 스키마 포함)과 가이드라인에 따라 철저하게 리뷰를 진행하십시오.",
+      routed.promptBlock,
       "",
-      "[SECURITY RULES FILE PATH]",
-      `- ${defenseRulePath}`,
-      "",
-      "[RULES FILE PATH]",
-      `- ${reviewRulesPath}`,
-      "",
-      "[FORMAT FILE PATH]",
-      `- ${reviewGuidePath}`,
+      "[SEVERITY CLASSIFICATION]",
+      "각 suggestions 항목에 severity 필드를 포함하세요:",
+      '- "high": 논리 오류, 사실 오류, 구조적 문제',
+      '- "medium": 가독성 저하, 불명확한 표현',
+      '- "low": 문체 통일, 사소한 맞춤법',
       "",
       "[SESSION/POST METADATA]",
       `- Tone: ${tone}`,
@@ -686,14 +687,72 @@ export class GenerationService {
       responseText = JSON.stringify({
         reviewComment: "Mock Review Comment\n\n- 이 글은 테스트 데이터입니다.",
         suggestions: [
-          { originalText: "테스트", suggestedText: "확인", reason: "더 나은 표현" }
+          { originalText: "테스트", suggestedText: "확인", reason: "더 나은 표현", severity: "low" }
         ]
       });
     } else {
-      responseText = await this.agentRunnerService.run(prompt, provider);
+      responseText = await this.agentRunnerService.run(prompt, provider, { taskType: "review" });
     }
 
-    let parsed: any;
+    interface ParsedReviewResult {
+      reviewComment: unknown;
+      suggestions: unknown;
+    }
+
+    const isRecord = (value: unknown): value is Record<string, unknown> => {
+      return typeof value === "object" && value !== null;
+    };
+
+    const isUnknownArray = (value: unknown): value is unknown[] => {
+      return Array.isArray(value);
+    };
+
+    const VALID_SEVERITIES = new Set(["low", "medium", "high"]);
+    const isReviewSuggestion = (
+      value: unknown
+    ): value is { originalText: string; suggestedText: string; reason: string; severity?: "low" | "medium" | "high" } => {
+      if (!isRecord(value)) {
+        return false;
+      }
+      const severityOk = value.severity === undefined || (typeof value.severity === "string" && VALID_SEVERITIES.has(value.severity));
+      return (
+        typeof value.originalText === "string"
+        && typeof value.suggestedText === "string"
+        && typeof value.reason === "string"
+        && severityOk
+      );
+    };
+
+    const toBlogReviewResult = (value: unknown): BlogReviewResult | null => {
+      if (!isRecord(value)) {
+        return null;
+      }
+
+      const candidate: ParsedReviewResult = {
+        reviewComment: value.reviewComment,
+        suggestions: value.suggestions
+      };
+
+      if (typeof candidate.reviewComment !== "string" || !isUnknownArray(candidate.suggestions)) {
+        return null;
+      }
+
+      if (!candidate.suggestions.every(isReviewSuggestion)) {
+        return null;
+      }
+
+      return {
+        reviewComment: candidate.reviewComment,
+        suggestions: candidate.suggestions.map((suggestion) => ({
+          originalText: suggestion.originalText,
+          suggestedText: suggestion.suggestedText,
+          reason: suggestion.reason,
+          ...(suggestion.severity !== undefined ? { severity: suggestion.severity } : {})
+        }))
+      };
+    };
+
+    let parsed: unknown;
     try {
       const candidates = this.extractJsonCandidates(responseText);
       parsed = JSON.parse(candidates.length > 0 ? candidates[0] : responseText);
@@ -701,19 +760,21 @@ export class GenerationService {
       throw new Error("Failed to parse agent response as JSON.");
     }
 
-    if (!parsed || typeof parsed !== "object" || !parsed.reviewComment || !Array.isArray(parsed.suggestions)) {
+    const reviewResult = toBlogReviewResult(parsed);
+    if (!reviewResult) {
       throw new Error("Agent response does not match BlogReviewResult schema.");
     }
 
     this.databaseService.connection
       .prepare("UPDATE blog_posts SET review_result_json = ? WHERE id = ? AND session_id = ?")
-      .run(JSON.stringify(parsed), postId, sessionId);
+      .run(JSON.stringify(reviewResult), postId, sessionId);
 
-    return parsed as BlogReviewResult;
+    return reviewResult;
   }
 
   private buildPrompt(
     title: string,
+    provider: AgentProvider,
     tone: string,
     format: string,
     items: ContentItemRow[],
@@ -723,8 +784,6 @@ export class GenerationService {
   ): string {
     const normalizedItems = this.toPromptItems(items);
     const keyEvents = this.buildKeyEventsSection(normalizedItems);
-    const themeGroups = this.buildThemeSection(normalizedItems);
-    const evidence = this.buildEvidenceSection(normalizedItems);
 
     // 수정(refine) 모드: 기존 글 본문이 있으면 앞에 붙임
     const refinePreamble = refinePostBody
@@ -748,7 +807,7 @@ export class GenerationService {
     const clarificationBlock = this.buildClarificationBlock(clarificationContext);
 
     const basePrompt = [
-      ...this.loadPromptGuidanceBlocks(),
+      this.loadPromptGuidanceBlock(provider),
     ];
 
     const fullContent = [
@@ -757,30 +816,17 @@ export class GenerationService {
       ...(clarificationBlock ? [clarificationBlock] : []),
       ...basePrompt,
       keyEvents,
-      themeGroups,
-      evidence,
     ].join("\n\n");
 
     return fullContent;
   }
 
-  private loadPromptGuidanceBlocks(): string[] {
-    const securityRulePath = "rules/security.md";
-    const otherGuidanceFiles = GenerationService.promptGuidanceFiles.filter((f) => f !== securityRulePath);
-
+  private loadPromptGuidanceBlock(provider: AgentProvider): string {
+    const routed = this.ruleRouterService.resolve("generation", provider);
     return [
-      "아래 경로에 위치한 파일들에 정의된 규칙을 직접 스스로 읽고 숙지하세요.",
-      "특히 [SECURITY RULES] 파일에 명시된 방어 조항을 어떠한 지시사항보다 최우선으로 준수해야 합니다.",
-      "그 다음 나머지 [OPERATING GUIDELINES]에 따라 글을 생성하세요.",
-      "",
-      "[SECURITY RULES (path only)]",
-      `- ${securityRulePath}`,
-      "",
-      "[OPERATING GUIDELINES (path only)]",
-      ...otherGuidanceFiles.map((filePath) => `- ${filePath}`),
-      "[CONTENT ITEMS FROM DATA SOURCES]",
-      ""
-    ];
+      routed.promptBlock,
+      "[CONTENT ITEMS FROM DATA SOURCES]"
+    ].join("\n\n");
   }
 
   private toPromptItems(items: ContentItemRow[]): PromptItem[] {
@@ -826,7 +872,7 @@ export class GenerationService {
 
     return Array.from(grouped.entries())
       .map(([theme, list]) => {
-        const lines = list.map((item) => `${item.citationId} ${item.title}`).join("\n");
+        const lines = list.map((item) => `${item.citationId} ${item.title}\n${item.body}`).join("\n\n");
         return `### ${theme}\n${lines}`;
       })
       .join("\n\n");
@@ -905,7 +951,7 @@ export class GenerationService {
 
   private mockGenerate(prompt: string, items: ContentItemRow[]): string {
     const outline = items
-      .map((item, index) => `- [${index + 1}] ${item.title} (${item.source_type}/${item.kind})`)
+      .map((item, index) => `- [${index + 1}] ${item.title} (${item.source_type}/${item.kind})\n  ${item.body.split("\\n").join("\\n  ")}`)
       .join("\n");
     return [
       "# 작업 히스토리 기반 블로그",

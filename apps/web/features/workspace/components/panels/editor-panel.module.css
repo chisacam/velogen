@@ -93,6 +93,19 @@
     align-items: center;
 }
 
+.editorMetrics {
+    display: inline-flex;
+    align-items: center;
+    gap: 6px;
+    font-size: 0.78rem;
+    font-weight: 600;
+    color: var(--muted);
+    padding: 4px 10px;
+    border: 1px solid #2f505924;
+    border-radius: 999px;
+    background: #ffffffd9;
+}
+
 @media (max-width: 900px) {
     .editorTopBar {
         flex-direction: column;
