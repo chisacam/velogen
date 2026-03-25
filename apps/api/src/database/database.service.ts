@@ -73,7 +73,12 @@ export class DatabaseService implements OnModuleInit {
         title TEXT NOT NULL,
         body TEXT NOT NULL,
         provider TEXT NOT NULL,
+        status TEXT DEFAULT 'draft',
         created_at TEXT NOT NULL,
+        updated_at TEXT,
+        generation_meta_json TEXT,
+        review_result_json TEXT,
+        prompt_preview_json TEXT,
         FOREIGN KEY(session_id) REFERENCES sessions(id) ON DELETE CASCADE
       );
 
@@ -92,23 +97,11 @@ export class DatabaseService implements OnModuleInit {
     `);
 
     this.ensureSessionColumns();
-    this.ensureBlogPostColumns();
   }
 
   private ensureSessionColumns(): void {
     this.addColumnIfMissing("sessions", "provider", "TEXT NOT NULL DEFAULT 'mock'");
     this.db.exec("UPDATE sessions SET provider = COALESCE(provider, 'mock')");
-  }
-
-  private ensureBlogPostColumns(): void {
-    this.addColumnIfMissing("blog_posts", "updated_at", "TEXT");
-    this.addColumnIfMissing("blog_posts", "status", "TEXT NOT NULL DEFAULT 'draft'");
-    this.addColumnIfMissing("blog_posts", "generation_meta_json", "TEXT");
-    this.addColumnIfMissing("blog_posts", "review_result_json", "TEXT");
-    this.addColumnIfMissing("blog_posts", "prompt_preview_json", "TEXT");
-
-    this.db.exec("UPDATE blog_posts SET updated_at = COALESCE(updated_at, created_at)");
-    this.db.exec("UPDATE blog_posts SET status = COALESCE(status, 'draft')");
   }
 
   private addColumnIfMissing(tableName: string, columnName: string, columnDef: string): void {
