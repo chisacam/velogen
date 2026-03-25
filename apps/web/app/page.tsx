@@ -3,6 +3,7 @@
 import {
   EditorPanel,
   GenerationPanel,
+  Modal,
   PostsPanel,
   SessionPanel,
   SourcesPanel,
@@ -140,6 +141,8 @@ export default function HomePage() {
 
         {controller.activePanel === "posts" ? <PostsPanel posts={controller.posts} selectPost={controller.selectPost} /> : null}
       </section>
+
+      <Modal />
     </main>
   );
 }

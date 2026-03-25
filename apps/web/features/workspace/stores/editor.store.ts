@@ -25,6 +25,7 @@ interface EditorActions {
   setEditorMode: (mode: EditorMode) => void;
   setPostTitleDraft: (title: string) => void;
   setPostBodyDraft: (body: string | ((prev: string) => string)) => void;
+  setPostBodyDraftDebounced: (body: string) => void;
   setPostStatusDraft: (status: "draft" | "published") => void;
   setRefinedPostBody: (body: string | null | ((prev: string | null) => string | null)) => void;
   setRevisions: (revisions: PostRevision[]) => void;
@@ -35,38 +36,51 @@ interface EditorActions {
 
 export const useEditorStore = create<EditorState & EditorActions>()(
   devtools(
-    (set) => ({
-      generatedPost: null,
-      selectedPostId: "",
-      activeRevisionId: null,
-      editorMode: "split",
-      postTitleDraft: "",
-      postBodyDraft: "",
-      postStatusDraft: "draft",
-      refinedPostBody: null,
-      revisions: [],
-      flashHeading: false,
-      flashCitation: false,
-      genPanelOpen: true,
-      setGeneratedPost: (post) => set({ generatedPost: post }),
-      setSelectedPostId: (id) => set({ selectedPostId: id }),
-      setActiveRevisionId: (id) => set({ activeRevisionId: id }),
-      setEditorMode: (mode) => set({ editorMode: mode }),
-      setPostTitleDraft: (title) => set({ postTitleDraft: title }),
-      setPostBodyDraft: (body) =>
-        set((state) => ({
-          postBodyDraft: typeof body === "function" ? body(state.postBodyDraft) : body
-        })),
-      setPostStatusDraft: (status) => set({ postStatusDraft: status }),
-      setRefinedPostBody: (body) =>
-        set((state) => ({
-          refinedPostBody: typeof body === "function" ? body(state.refinedPostBody) : body
-        })),
-      setRevisions: (revisions) => set({ revisions }),
-      setFlashHeading: (v) => set({ flashHeading: v }),
-      setFlashCitation: (v) => set({ flashCitation: v }),
-      setGenPanelOpen: (open) => set({ genPanelOpen: open })
-    }),
+    (set, get) => {
+      let debounceTimer: number | null = null;
+
+      return {
+        generatedPost: null,
+        selectedPostId: "",
+        activeRevisionId: null,
+        editorMode: "split",
+        postTitleDraft: "",
+        postBodyDraft: "",
+        postStatusDraft: "draft",
+        refinedPostBody: null,
+        revisions: [],
+        flashHeading: false,
+        flashCitation: false,
+        genPanelOpen: true,
+        setGeneratedPost: (post) => set({ generatedPost: post }),
+        setSelectedPostId: (id) => set({ selectedPostId: id }),
+        setActiveRevisionId: (id) => set({ activeRevisionId: id }),
+        setEditorMode: (mode) => set({ editorMode: mode }),
+        setPostTitleDraft: (title) => set({ postTitleDraft: title }),
+        setPostBodyDraft: (body) =>
+          set((state) => ({
+            postBodyDraft: typeof body === "function" ? body(state.postBodyDraft) : body
+          })),
+        setPostBodyDraftDebounced: (body) => {
+          if (debounceTimer !== null) {
+            window.clearTimeout(debounceTimer);
+          }
+          debounceTimer = window.setTimeout(() => {
+            set({ postBodyDraft: body });
+            debounceTimer = null;
+          }, 300);
+        },
+        setPostStatusDraft: (status) => set({ postStatusDraft: status }),
+        setRefinedPostBody: (body) =>
+          set((state) => ({
+            refinedPostBody: typeof body === "function" ? body(state.refinedPostBody) : body
+          })),
+        setRevisions: (revisions) => set({ revisions }),
+        setFlashHeading: (v) => set({ flashHeading: v }),
+        setFlashCitation: (v) => set({ flashCitation: v }),
+        setGenPanelOpen: (open) => set({ genPanelOpen: open })
+      };
+    },
     { name: "velogen/editor" }
   )
 );

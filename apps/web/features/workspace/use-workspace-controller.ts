@@ -178,7 +178,7 @@ function buildClarificationFromConversation(
 export type WorkspaceController = ReturnType<typeof useWorkspaceController>;
 
 export function useWorkspaceController() {
-  const ui = useUiStore();
+  const uiStore = useUiStore();
   const session = useSessionStore();
   const source = useSourceStore();
   const editor = useEditorStore();
@@ -193,7 +193,7 @@ export function useWorkspaceController() {
     setActivePanel,
     setStatus,
     pushToast,
-  } = ui;
+  } = uiStore;
 
   const {
     agents,
@@ -474,10 +474,11 @@ export function useWorkspaceController() {
       try {
         await Promise.all([refreshAgents(), refreshSources(), refreshSessions()]);
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to initialize");
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to initialize", { httpStatus });
       }
     })();
-  }, [refreshAgents, refreshSessions, refreshSources, setStatus]);
+  }, [refreshAgents, refreshSessions, refreshSources, uiStore]);
 
   useEffect(() => {
     if (!selectedSessionId) {
@@ -498,7 +499,8 @@ export function useWorkspaceController() {
       try {
         await refreshSessionDetails(selectedSessionId);
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to refresh session details");
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to refresh session details", { httpStatus });
       }
     })();
   }, [
@@ -570,7 +572,8 @@ export function useWorkspaceController() {
       try {
         await loadPost(selectedSessionId, selectedPostId);
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to load post");
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to load post", { httpStatus });
       }
     })();
   }, [loadPost, selectedPostId, selectedSessionId, setStatus]);
@@ -662,14 +665,24 @@ export function useWorkspaceController() {
       return;
     }
 
+    let saveTimer: number | null = null;
+
     try {
-      window.localStorage.setItem(
-        CLARIFICATION_CONVERSATION_STORAGE_KEY,
-        JSON.stringify(clarificationConversationByThread)
-      );
+      saveTimer = window.setTimeout(() => {
+        window.localStorage.setItem(
+          CLARIFICATION_CONVERSATION_STORAGE_KEY,
+          JSON.stringify(clarificationConversationByThread)
+        );
+      }, 500);
     } catch {
       // ignore storage write failures
     }
+
+    return () => {
+      if (saveTimer !== null) {
+        window.clearTimeout(saveTimer);
+      }
+    };
   }, [clarificationConversationByThread]);
 
   const onCreateSession = useCallback(
@@ -690,10 +703,11 @@ export function useWorkspaceController() {
           onClick: () => setPanel("sources")
         });
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to create session");
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to create session", { httpStatus });
       }
     },
-    [pushToast, refreshSessions, sessionTitle, setPanel, setSelectedSessionId, setStatus]
+    [pushToast, refreshSessions, sessionTitle, setPanel, setSelectedSessionId, setStatus, uiStore]
   );
 
   const onCreateRepoSource = useCallback(
@@ -720,10 +734,11 @@ export function useWorkspaceController() {
         await refreshSources();
         setStatus("Repo source created");
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to create repo source");
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to create repo source", { httpStatus });
       }
     },
-    [refreshSources, repoCommitters, repoMonths, repoName, repoPath, repoUrl, setStatus]
+    [refreshSources, repoCommitters, repoMonths, repoName, repoPath, repoUrl, setStatus, uiStore]
   );
 
   const onCreateNotionSource = useCallback(
@@ -746,10 +761,11 @@ export function useWorkspaceController() {
         await refreshSources();
         setStatus("Notion source created");
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to create notion source");
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to create notion source", { httpStatus });
       }
     },
-    [notionMonths, notionName, notionPageId, notionToken, refreshSources, setStatus]
+    [notionMonths, notionName, notionPageId, notionToken, refreshSources, setStatus, uiStore]
   );
 
   const onAttachSource = useCallback(
@@ -768,10 +784,11 @@ export function useWorkspaceController() {
         await refreshSessionDetails(selectedSessionId);
         setStatus("Source attached");
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to attach source");
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to attach source", { httpStatus });
       }
     },
-    [refreshSessionDetails, selectedSessionId, setStatus]
+    [refreshSessionDetails, selectedSessionId, setStatus, uiStore]
   );
 
   const onDetachSource = useCallback(
@@ -786,27 +803,39 @@ export function useWorkspaceController() {
         await refreshSessionDetails(selectedSessionId);
         setStatus("Source removed from session");
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to detach source");
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to detach source", { httpStatus });
       }
     },
-    [refreshSessionDetails, selectedSessionId, setStatus]
+    [refreshSessionDetails, selectedSessionId, setStatus, uiStore]
   );
 
   const onDeleteSource = useCallback(
     async (sourceId: string): Promise<void> => {
-      setStatus("Deleting source...");
-      try {
-        await apiRequest<{ ok: true }>(`/sources/${sourceId}`, { method: "DELETE" });
-        await refreshSources();
-        if (selectedSessionId) {
-          await refreshSessionDetails(selectedSessionId);
+      const handleDelete = async (): Promise<void> => {
+        setStatus("Deleting source...");
+        try {
+          await apiRequest<{ ok: true }>(`/sources/${sourceId}`, { method: "DELETE" });
+          await refreshSources();
+          if (selectedSessionId) {
+            await refreshSessionDetails(selectedSessionId);
+          }
+          setStatus("Source deleted");
+        } catch (error) {
+          const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+          uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to delete source", { httpStatus });
         }
-        setStatus("Source deleted");
-      } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to delete source");
-      }
+      };
+
+      uiStore.showConfirmationDialog({
+        title: "Delete Source",
+        message: "Are you sure you want to delete this source? This action cannot be undone.",
+        confirmLabel: "Delete",
+        cancelLabel: "Cancel",
+        onConfirm: handleDelete,
+      });
     },
-    [refreshSessionDetails, refreshSources, selectedSessionId, setStatus]
+    [refreshSessionDetails, refreshSources, selectedSessionId, setStatus, uiStore]
   );
 
   const onSyncSource = useCallback(
@@ -823,10 +852,11 @@ export function useWorkspaceController() {
         });
         setStatus(`Sync complete — ${result.ingested} items ingested`);
       } catch (error) {
-        setStatus(error instanceof Error ? error.message : "Failed to sync source");
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to sync source", { httpStatus });
       }
     },
-    [selectedSessionId, setStatus]
+    [selectedSessionId, setStatus, uiStore]
   );
 
   const onDeleteSession = useCallback(async (): Promise<void> => {
@@ -834,19 +864,31 @@ export function useWorkspaceController() {
       setStatus("Select a session first");
       return;
     }
-    setStatus("Deleting session...");
-    try {
-      await apiRequest<{ ok: true }>(`/sessions/${selectedSessionId}`, { method: "DELETE" });
-      setSelectedSessionId("");
-      setSessionSources([]);
-      setPosts([]);
-      setGeneratedPost(null);
-      setSelectedPostId("");
-      await refreshSessions();
-      setStatus("Session deleted");
-    } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Failed to delete session");
-    }
+
+    const handleDelete = async (): Promise<void> => {
+      setStatus("Deleting session...");
+      try {
+        await apiRequest<{ ok: true }>(`/sessions/${selectedSessionId}`, { method: "DELETE" });
+        setSelectedSessionId("");
+        setSessionSources([]);
+        setPosts([]);
+        setGeneratedPost(null);
+        setSelectedPostId("");
+        await refreshSessions();
+        setStatus("Session deleted");
+      } catch (error) {
+        const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+        uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to delete session", { httpStatus });
+      }
+    };
+
+    uiStore.showConfirmationDialog({
+      title: "Delete Session",
+      message: "Are you sure you want to delete this session? This action cannot be undone.",
+      confirmLabel: "Delete",
+      cancelLabel: "Cancel",
+      onConfirm: handleDelete,
+    });
   }, [
     refreshSessions,
     selectedSessionId,
@@ -856,6 +898,7 @@ export function useWorkspaceController() {
     setSelectedSessionId,
     setSessionSources,
     setStatus,
+    uiStore,
   ]);
 
   const onUpdateConfig = useCallback(async (): Promise<void> => {
@@ -873,9 +916,10 @@ export function useWorkspaceController() {
       await refreshSessions();
       setStatus("Generation config updated");
     } catch (error) {
-      setStatus(error instanceof Error ? error.message : "Failed to update session config");
+      const httpStatus = error instanceof Error && "httpStatus" in error ? (error as any).httpStatus : undefined;
+      uiStore.pushErrorToast(error instanceof Error ? error.message : "Failed to update session config", { httpStatus });
     }
-  }, [format, provider, refreshSessions, selectedSessionId, setStatus, tone]);
+  }, [format, provider, refreshSessions, selectedSessionId, setStatus, tone, uiStore]);
 
   const isGenerationClarificationResponse = useCallback(
     (response: GeneratedPost | GenerationClarificationResponse): response is GenerationClarificationResponse => {
