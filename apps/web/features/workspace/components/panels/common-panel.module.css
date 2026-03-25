@@ -131,6 +131,21 @@
     transform: none;
 }
 
+.toastDismiss {
+    border: none;
+    background: transparent;
+    color: var(--muted);
+    font-size: 1rem;
+    cursor: pointer;
+    padding: 0;
+    line-height: 1;
+    transition: color 0.15s ease;
+}
+
+.toastDismiss:hover {
+    color: var(--ink);
+}
+
 /* Common Collapsible Panel Styles */
 .collapsiblePanel {
     border: 1px solid #2f505924;

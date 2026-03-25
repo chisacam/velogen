@@ -16,6 +16,7 @@ export function EditorPanel({
   setEditorMode,
   postBodyDraft,
   setPostBodyDraft,
+  setPostBodyDraftDebounced,
   flashHeading,
   flashCitation,
   clarification,
@@ -35,12 +36,16 @@ export function EditorPanel({
   setReviewResult,
   refinedPostBody,
   setRefinedPostBody,
+  onSavePost,
+  onExportMarkdown,
   ...genProps
 }: EditorPanelProps) {
   const hasConversationPanel = Boolean(clarification) || clarificationConversation.length > 0;
 
   const [isConversationOpen, setIsConversationOpen] = useState<boolean>(Boolean(clarification));
   const [isRightSidebarOpen, setIsRightSidebarOpen] = useState<boolean>(true);
+  const [showShortcutToast, setShowShortcutToast] = useState(false);
+  const [shortcutMessage, setShortcutMessage] = useState("");
 
   const editorRef = useRef<HTMLTextAreaElement | null>(null);
   const viewerRef = useRef<HTMLDivElement | null>(null);
@@ -84,6 +89,31 @@ export function EditorPanel({
     }
     syncScroll(editorRef.current, viewerRef.current, "editor");
   }, [editorMode, postBodyDraft]);
+
+  // Keyboard shortcuts
+  useEffect(() => {
+    const handleKeyDown = (event: KeyboardEvent): void => {
+      // Ctrl/Cmd + S - Save
+      if ((event.ctrlKey || event.metaKey) && event.key === "s") {
+        event.preventDefault();
+        void onSavePost();
+        setShortcutMessage("Saved (Ctrl/Cmd + S)");
+        setShowShortcutToast(true);
+        setTimeout(() => setShowShortcutToast(false), 2000);
+      }
+      // Ctrl/Cmd + E - Export
+      else if ((event.ctrlKey || event.metaKey) && event.key === "e") {
+        event.preventDefault();
+        onExportMarkdown();
+        setShortcutMessage("Exported (Ctrl/Cmd + E)");
+        setShowShortcutToast(true);
+        setTimeout(() => setShowShortcutToast(false), 2000);
+      }
+    };
+
+    window.addEventListener("keydown", handleKeyDown);
+    return () => window.removeEventListener("keydown", handleKeyDown);
+  }, [onSavePost, onExportMarkdown]);
 
   const hasDraftContent = postBodyDraft.trim().length > 0 || generatedPost !== null;
 
@@ -225,7 +255,7 @@ export function EditorPanel({
                       syncScroll(event.currentTarget, viewerRef.current, "editor");
                     }}
                     value={postBodyDraft}
-                    onChange={setPostBodyDraft}
+                    onChange={setPostBodyDraftDebounced}
                   />
                 ) : null}
                 {editorMode !== "edit" ? (

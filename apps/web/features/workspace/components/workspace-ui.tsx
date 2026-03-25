@@ -7,3 +7,4 @@ export { EditorPanel } from "./panels/editor-panel";
 export { PostsPanel } from "./panels/posts-panel";
 export { GenerationPanel } from "./panels/generation-panel";
 export { ReviewPanel } from "./panels/review-panel";
+export { Modal } from "./panels/modal";
